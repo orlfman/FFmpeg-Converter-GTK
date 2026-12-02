@@ -8,7 +8,10 @@ it does not require another entry about updating the log.
 
 ## Active work
 
-No active work.
+- **TASK-20261202-release-2.2.0** — Publish GitHub and AUR version 2.2.0.
+  Codex (GPT-6), 2026-12-02 00:10 America/Phoenix (UTC−07:00), primary
+  worktree on `main` at `47ccdc2`. Scope covers the version files,
+  release notes, tagged source and AUR packaging. In progress.
 
 When claiming a task, replace the line above with an entry using these fields.
 Keep other agents' entries intact; restore the line only when none remain.

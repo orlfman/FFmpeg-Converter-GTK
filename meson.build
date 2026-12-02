@@ -1,6 +1,6 @@
 project('ffmpeg-converter-gtk',
   ['vala', 'c'],
-  version : '2.1.1',
+  version : '2.2.0',
   meson_version : '>= 0.62.0',
   default_options : [
     'warning_level=3',

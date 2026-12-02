@@ -5,7 +5,7 @@
 // ── Application Version ─────────────────────────────────────────────────────
 
 namespace AppVersion {
-    public const string VERSION = "2.1.1";
+    public const string VERSION = "2.2.0";
 }
 
 // ── Application Identity ────────────────────────────────────────────────────
