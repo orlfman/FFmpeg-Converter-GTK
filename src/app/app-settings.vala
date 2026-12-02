@@ -23,7 +23,7 @@ using GLib;
     //    overwrite_enabled = false               (default: false → prompt before overwriting)
     //    generate_collage_thumbnail = false      (default: false → no automatic
     //                                            4-4-4 PNG collage sidecar)
-    //    collage_size = 1080p                    (720p|1080p|2k|4k)
+    //    collage_size = 1080p                    (720p|1080p|2k|4k|8k)
     //                                           (default: 1080p → 1920x810, the
     //                                            fixed size this shipped with)
     //    play_with_ffplay = false                (default: false → use desktop

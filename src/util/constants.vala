@@ -185,7 +185,8 @@ public enum CollageSize {
     HD_720,
     FHD_1080,
     QHD_2K,
-    UHD_4K;
+    UHD_4K,
+    UHD_8K;
 
     // Four columns by three rows — see ConversionUtils.build_collage_argv.
     public const int COLUMNS = 4;
@@ -196,6 +197,7 @@ public enum CollageSize {
             case HD_720: return "720p";
             case QHD_2K: return "2k";
             case UHD_4K: return "4k";
+            case UHD_8K: return "8k";
             default:     return "1080p";
         }
     }
@@ -205,6 +207,7 @@ public enum CollageSize {
             case "720p": return HD_720;
             case "2k":   return QHD_2K;
             case "4k":   return UHD_4K;
+            case "8k":   return UHD_8K;
             default:     return FHD_1080;
         }
     }
@@ -215,6 +218,7 @@ public enum CollageSize {
             case HD_720: return 320;
             case QHD_2K: return 640;
             case UHD_4K: return 960;
+            case UHD_8K: return 1920;
             default:     return 480;
         }
     }
@@ -225,6 +229,7 @@ public enum CollageSize {
             case HD_720: return 180;
             case QHD_2K: return 360;
             case UHD_4K: return 540;
+            case UHD_8K: return 1080;
             default:     return 270;
         }
     }
@@ -242,6 +247,7 @@ public enum CollageSize {
             case HD_720: return "720p";
             case QHD_2K: return "2K";
             case UHD_4K: return "4K";
+            case UHD_8K: return "8K";
             default:     return "1080p";
         }
     }
@@ -254,7 +260,7 @@ public enum CollageSize {
 
     /** Every size, in the order the Preferences dropdown lists them. */
     public static CollageSize[] all () {
-        return { HD_720, FHD_1080, QHD_2K, UHD_4K };
+        return { HD_720, FHD_1080, QHD_2K, UHD_4K, UHD_8K };
     }
 }
 

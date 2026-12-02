@@ -2964,6 +2964,9 @@ private void test_collage_size_row_follows_the_switch () {
     dialog.select_collage_size_for_widget_test (CollageSize.UHD_4K);
     assert_contains (dialog.get_collage_size_subtitle_for_widget_test (),
         "3840 × 1620", "the size row spells out the resulting dimensions");
+    dialog.select_collage_size_for_widget_test (CollageSize.UHD_8K);
+    assert_contains (dialog.get_collage_size_subtitle_for_widget_test (),
+        "7680 × 3240", "8K spells out its 7680 × 3240 dimensions");
 }
 
 // Runs a collage and reports either the finished image's dimensions or the
@@ -3076,6 +3079,9 @@ private void test_collage_sizes_tile_the_grid_exactly () {
     assert_true (CollageSize.FHD_1080.image_width () == 1920
             && CollageSize.FHD_1080.image_height () == 810,
         "1080p still produces the original 1920x810 collage");
+    assert_true (CollageSize.UHD_8K.image_width () == 7680
+            && CollageSize.UHD_8K.image_height () == 3240,
+        "8K produces a 7680x3240 collage from twelve 1920x1080 frames");
     assert_string_equal (CollageSize.from_string ("nonsense").get_label (), "1080p",
         "an unreadable stored size falls back to the shipped default");
 }
@@ -7471,11 +7477,11 @@ private void test_collage_size_preference_persists () {
         assert_string_equal (settings.collage_size.get_label (), "1080p",
             "collage size defaults to the size this feature shipped with");
 
-        settings.collage_size = CollageSize.UHD_4K;
+        settings.collage_size = CollageSize.UHD_8K;
         settings.save ();
 
         var reloaded = AppSettings.create_for_test (config_root);
-        assert_string_equal (reloaded.collage_size.get_label (), "4K",
+        assert_string_equal (reloaded.collage_size.get_label (), "8K",
             "a chosen collage size survives reload");
 
         reloaded.reset_to_defaults ();
