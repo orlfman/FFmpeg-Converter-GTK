@@ -60,6 +60,16 @@ public class SettingsDialog : Adw.PreferencesDialog {
     private Adw.SwitchRow overwrite_switch;
     private Adw.SwitchRow generate_collage_thumbnail_switch;
     private Adw.ComboRow collage_size_combo;
+    private Adw.ComboRow collage_format_combo;
+    private Adw.SpinRow collage_png_compression_row;
+    private Adw.SpinRow collage_jpeg_quality_row;
+    private Adw.ComboRow collage_jpeg_subsampling_row;
+    private Adw.SwitchRow collage_jxl_lossless_row;
+    private Adw.ComboRow collage_jxl_effort_row;
+    private Adw.SpinRow collage_jxl_distance_row;
+    private Cancellable? collage_encoder_probe = null;
+    private uint collage_encoder_debounce_id = 0;
+    private string? collage_encoder_issue = null;
     private Adw.SwitchRow play_with_ffplay_switch;
     private Adw.ComboRow hwdec_combo;
     private Adw.ActionRow hwdec_status_row;
@@ -145,6 +155,8 @@ public class SettingsDialog : Adw.PreferencesDialog {
         add (build_smart_optimizer_page ());
 
         load_from_settings ();
+        ffmpeg_entry.changed.connect (schedule_collage_encoder_probe);
+        schedule_collage_encoder_probe ();
 
         // Persist when the dialog closes
         this.closed.connect (() => {
@@ -152,6 +164,7 @@ public class SettingsDialog : Adw.PreferencesDialog {
             cancel_validation (ffprobe_validation);
             cancel_validation (ffplay_validation);
             cancel_update_check ();
+            cancel_collage_encoder_probe ();
 
             disconnect_status_handlers ();
             save_to_settings ();
@@ -180,6 +193,7 @@ public class SettingsDialog : Adw.PreferencesDialog {
     }
 
     public override void dispose () {
+        cancel_collage_encoder_probe ();
         disconnect_status_handlers ();
         base.dispose ();
     }
@@ -321,45 +335,7 @@ public class SettingsDialog : Adw.PreferencesDialog {
         overwrite_group.add (overwrite_warning_row);
         page.add (overwrite_group);
 
-        var generated_outputs_group = new Adw.PreferencesGroup ();
-        generated_outputs_group.set_title ("Generated Outputs");
-        generated_outputs_group.set_description (
-            "Optionally create a PNG collage sidecar from each newly encoded video. The size below also applies to Generate Collage in the main menu."
-        );
-
-        generate_collage_thumbnail_switch = new Adw.SwitchRow ();
-        generate_collage_thumbnail_switch.set_title (
-            "Generate 4-4-4 PNG Collage Thumbnail"
-        );
-        generate_collage_thumbnail_switch.set_subtitle (
-            "Creates output-name-collage.png using frames from 8%, 16%, 24%, 32%, 40%, 48%, 56%, 64%, 72%, 80%, 88%, and 96% of the finished video"
-        );
-        // Only meaningful while the sidecar is switched on, so it follows the
-        // switch rather than sitting there greyed out. Same show/hide approach
-        // as the overwrite warning above.
-        collage_size_combo = new Adw.ComboRow ();
-        collage_size_combo.set_title ("Collage Size");
-
-        var collage_size_model = new Gtk.StringList (null);
-        foreach (CollageSize size in CollageSize.all ()) {
-            collage_size_model.append (size.get_label ());
-        }
-        collage_size_combo.set_model (collage_size_model);
-        collage_size_combo.set_visible (false);
-        collage_size_combo.notify["selected"].connect (on_collage_size_changed);
-        // set_model () happens to emit notify::selected, which would fill the
-        // subtitle in. Called explicitly so the row is never left blank if that
-        // implementation detail changes.
-        on_collage_size_changed ();
-
-        generate_collage_thumbnail_switch.notify["active"].connect (() => {
-            collage_size_combo.set_visible (
-                generate_collage_thumbnail_switch.get_active ());
-        });
-
-        generated_outputs_group.add (generate_collage_thumbnail_switch);
-        generated_outputs_group.add (collage_size_combo);
-        page.add (generated_outputs_group);
+        page.add (build_generated_outputs_group ());
 
         var history_group = new Adw.PreferencesGroup ();
         history_group.set_title ("Recently Opened");
@@ -730,6 +706,154 @@ public class SettingsDialog : Adw.PreferencesDialog {
         page.add (preview_group);
 
         return page;
+    }
+
+    private Adw.PreferencesGroup build_generated_outputs_group () {
+        var group = new Adw.PreferencesGroup ();
+        group.set_title ("Generated Outputs");
+        group.set_description (
+            "Optionally create a collage image sidecar from each newly encoded video. "
+            + "The size and format settings below also apply to Generate Collage in the main menu.");
+
+        generate_collage_thumbnail_switch = new Adw.SwitchRow ();
+        generate_collage_thumbnail_switch.set_title ("Generate 4-4-4 Collage Thumbnail");
+
+        collage_size_combo = new Adw.ComboRow ();
+        collage_size_combo.set_title ("Collage Size");
+        var sizes = new Gtk.StringList (null);
+        foreach (CollageSize size in CollageSize.all ())
+            sizes.append (size.get_label ());
+        collage_size_combo.set_model (sizes);
+        collage_size_combo.notify["selected"].connect (on_collage_size_changed);
+        on_collage_size_changed ();
+
+        collage_format_combo = new Adw.ComboRow ();
+        collage_format_combo.set_title ("Collage Format");
+        collage_format_combo.set_use_markup (false);
+        var formats = new Gtk.StringList (null);
+        foreach (CollageFormat format in CollageFormat.all ())
+            formats.append (format.get_label ());
+        collage_format_combo.set_model (formats);
+
+        collage_png_compression_row = new Adw.SpinRow.with_range (0, 9, 1);
+        collage_png_compression_row.set_title ("Compression Level");
+        collage_png_compression_row.set_subtitle (
+            "0 = fastest (uncompressed), 9 = smallest file — always lossless");
+
+        collage_jpeg_quality_row = new Adw.SpinRow.with_range (2, 31, 1);
+        collage_jpeg_quality_row.set_title ("JPEG Quality (q)");
+        collage_jpeg_quality_row.set_subtitle (
+            "FFmpeg quantizer: 2 = highest quality, 31 = smallest file");
+
+        collage_jpeg_subsampling_row = new Adw.ComboRow ();
+        collage_jpeg_subsampling_row.set_title ("Chroma Subsampling");
+        var subsampling = new Gtk.StringList (null);
+        foreach (CollageJpegSubsampling value in CollageJpegSubsampling.all ())
+            subsampling.append (value.get_label ());
+        collage_jpeg_subsampling_row.set_model (subsampling);
+
+        collage_jxl_lossless_row = new Adw.SwitchRow ();
+        collage_jxl_lossless_row.set_title ("Lossless");
+        collage_jxl_lossless_row.set_subtitle (
+            "Mathematically lossless output (ignores compression setting)");
+
+        collage_jxl_effort_row = new Adw.ComboRow ();
+        collage_jxl_effort_row.set_title ("Speed");
+        var speeds = new Gtk.StringList (null);
+        foreach (CollageJxlSpeed speed in CollageJxlSpeed.all ())
+            speeds.append (speed.get_label ());
+        collage_jxl_effort_row.set_model (speeds);
+
+        collage_jxl_distance_row = new Adw.SpinRow.with_range (0.5, 15.0, 0.5);
+        collage_jxl_distance_row.set_digits (1);
+        collage_jxl_distance_row.set_snap_to_ticks (true);
+        collage_jxl_distance_row.set_title ("Compression");
+        collage_jxl_distance_row.set_subtitle (
+            "Butteraugli distance: 0.5 = near-lossless, 1.0 = visually lossless, 15.0 = smallest file");
+
+        generate_collage_thumbnail_switch.notify["active"].connect (sync_collage_controls_visibility);
+        collage_format_combo.notify["selected"].connect (sync_collage_controls_visibility);
+        collage_jxl_lossless_row.notify["active"].connect (sync_collage_controls_visibility);
+
+        group.add (generate_collage_thumbnail_switch);
+        group.add (collage_size_combo);
+        group.add (collage_format_combo);
+        group.add (collage_png_compression_row);
+        group.add (collage_jpeg_quality_row);
+        group.add (collage_jpeg_subsampling_row);
+        group.add (collage_jxl_lossless_row);
+        group.add (collage_jxl_effort_row);
+        group.add (collage_jxl_distance_row);
+        sync_collage_controls_visibility ();
+        return group;
+    }
+
+    private CollageFormat selected_collage_format () {
+        return (CollageFormat) collage_format_combo.get_selected ();
+    }
+
+    private void sync_collage_controls_visibility () {
+        bool enabled = generate_collage_thumbnail_switch.get_active ();
+        CollageFormat format = selected_collage_format ();
+        bool jpeg = enabled && format == CollageFormat.JPEG;
+        bool jxl = enabled && format == CollageFormat.JXL;
+
+        generate_collage_thumbnail_switch.set_subtitle (
+            "Creates output-name-collage.%s using twelve frames from 8%% to 96%% of the finished video."
+                .printf (format.extension ()));
+        collage_size_combo.set_visible (enabled);
+        collage_format_combo.set_visible (enabled);
+        collage_png_compression_row.set_visible (enabled && format == CollageFormat.PNG);
+        collage_jpeg_quality_row.set_visible (jpeg);
+        collage_jpeg_subsampling_row.set_visible (jpeg);
+        collage_jxl_lossless_row.set_visible (jxl);
+        collage_jxl_effort_row.set_visible (jxl);
+        collage_jxl_distance_row.set_visible (jxl);
+        collage_jxl_distance_row.set_sensitive (!collage_jxl_lossless_row.get_active ());
+
+        string description = format.get_description ();
+        if (format == CollageFormat.JXL)
+            description = collage_encoder_issue ?? description;
+        collage_format_combo.set_subtitle (description);
+    }
+
+    private void cancel_collage_encoder_probe () {
+        if (collage_encoder_debounce_id != 0) {
+            Source.remove (collage_encoder_debounce_id);
+            collage_encoder_debounce_id = 0;
+        }
+        if (collage_encoder_probe != null) {
+            collage_encoder_probe.cancel ();
+            collage_encoder_probe = null;
+        }
+    }
+
+    private void schedule_collage_encoder_probe () {
+        cancel_collage_encoder_probe ();
+        var cancellable = new Cancellable ();
+        collage_encoder_probe = cancellable;
+        collage_encoder_issue = "Checking the configured FFmpeg for libjxl…";
+        sync_collage_controls_visibility ();
+
+        string path = AppSettings.normalize_executable_path (ffmpeg_entry.get_text (), "ffmpeg");
+        collage_encoder_debounce_id = Timeout.add (BINARY_VALIDATION_DEBOUNCE_MS, () => {
+            collage_encoder_debounce_id = 0;
+            probe_collage_encoder.begin (path, cancellable);
+            return Source.REMOVE;
+        });
+    }
+
+    private async void probe_collage_encoder (string path, Cancellable cancellable) {
+        try {
+            string? issue = yield FfmpegRuntimeCapabilities.get_jxl_encoder_issue (path, cancellable);
+            if (collage_encoder_probe == cancellable && !cancellable.is_cancelled ()) {
+                collage_encoder_probe = null;
+                collage_encoder_issue = issue;
+                sync_collage_controls_visibility ();
+            }
+        } catch (IOError e) {
+            // A newer path or the dialog closing cancelled this probe.
+        }
     }
 
     private static CollageSize index_to_collage_size (uint idx) {
@@ -1844,8 +1968,16 @@ public class SettingsDialog : Adw.PreferencesDialog {
         custom_name_entry.set_visible (s.output_name_mode == OutputNameMode.CUSTOM);
         overwrite_switch.set_active (s.overwrite_enabled);
         generate_collage_thumbnail_switch.set_active (s.generate_collage_thumbnail);
-        collage_size_combo.set_selected (collage_size_to_index (s.collage_size));
-        collage_size_combo.set_visible (s.generate_collage_thumbnail);
+        var collage = s.snapshot_collage_settings ();
+        collage_size_combo.set_selected (collage_size_to_index (collage.size));
+        collage_format_combo.set_selected ((uint) collage.format);
+        collage_png_compression_row.set_value (collage.png_compression_level);
+        collage_jpeg_quality_row.set_value (collage.jpeg_quality);
+        collage_jpeg_subsampling_row.set_selected ((uint) collage.jpeg_subsampling);
+        collage_jxl_lossless_row.set_active (collage.jxl_lossless);
+        collage_jxl_effort_row.set_selected ((uint) (collage.jxl_effort - 1));
+        collage_jxl_distance_row.set_value (collage.jxl_distance);
+        sync_collage_controls_visibility ();
         play_with_ffplay_switch.set_active (s.play_with_ffplay);
         loading_hwdec_mode = true;
         hwdec_combo.set_selected (hwdec_mode_to_index (s.hwdec_mode));
@@ -1926,7 +2058,16 @@ public class SettingsDialog : Adw.PreferencesDialog {
         s.output_custom_name = custom_name_entry.get_text ().strip ();
         s.overwrite_enabled = overwrite_switch.get_active ();
         s.generate_collage_thumbnail = generate_collage_thumbnail_switch.get_active ();
-        s.collage_size = index_to_collage_size (collage_size_combo.get_selected ());
+        s.set_collage_settings (new CollageOutputSettings () {
+            size = index_to_collage_size (collage_size_combo.get_selected ()),
+            format = selected_collage_format (),
+            png_compression_level = (int) collage_png_compression_row.get_value (),
+            jpeg_quality = (int) collage_jpeg_quality_row.get_value (),
+            jpeg_subsampling = (CollageJpegSubsampling) collage_jpeg_subsampling_row.get_selected (),
+            jxl_lossless = collage_jxl_lossless_row.get_active (),
+            jxl_effort = (int) collage_jxl_effort_row.get_selected () + 1,
+            jxl_distance = collage_jxl_distance_row.get_value ()
+        });
         s.play_with_ffplay = play_with_ffplay_switch.get_active ();
         // Already applied and saved the moment it changed; written again here
         // only so this function remains a complete picture of the dialog.
@@ -1976,6 +2117,44 @@ public class SettingsDialog : Adw.PreferencesDialog {
     // go out of scope — never present or close it.
     internal void set_collage_enabled_for_widget_test (bool enabled) {
         generate_collage_thumbnail_switch.set_active (enabled);
+    }
+
+    internal void select_collage_format_for_widget_test (CollageFormat format) {
+        collage_format_combo.set_selected ((uint) format);
+    }
+
+    internal void select_collage_lossless_for_widget_test (bool lossless) {
+        collage_jxl_lossless_row.set_active (lossless);
+    }
+
+    internal string get_collage_switch_subtitle_for_widget_test () {
+        return generate_collage_thumbnail_switch.get_subtitle ();
+    }
+
+    internal void set_ffmpeg_path_for_widget_test (string path) {
+        ffmpeg_entry.set_text (path);
+    }
+
+    internal string get_collage_format_subtitle_for_widget_test () {
+        return collage_format_combo.get_subtitle ();
+    }
+
+    internal string[] get_visible_collage_rows_for_widget_test () {
+        Adw.PreferencesRow[] rows = {
+            collage_size_combo, collage_format_combo, collage_png_compression_row,
+            collage_jpeg_quality_row, collage_jpeg_subsampling_row, collage_jxl_lossless_row,
+            collage_jxl_effort_row, collage_jxl_distance_row
+        };
+        string[] titles = {};
+        foreach (unowned Adw.PreferencesRow row in rows) {
+            if (row.get_visible ())
+                titles += row.get_title ();
+        }
+        return titles;
+    }
+
+    internal bool is_collage_distance_sensitive_for_widget_test () {
+        return collage_jxl_distance_row.get_sensitive ();
     }
 
     internal bool is_collage_size_visible_for_widget_test () {

@@ -2969,6 +2969,169 @@ private void test_collage_size_row_follows_the_switch () {
         "7680 × 3240", "8K spells out its 7680 × 3240 dimensions");
 }
 
+private void test_collage_format_widgets () {
+    if (!ensure_gtk_widget_tests_available ()) return;
+
+    var dialog = new SettingsDialog ();
+    dialog.set_collage_enabled_for_widget_test (true);
+    dialog.select_collage_format_for_widget_test (CollageFormat.PNG);
+    assert_string_equal (string.joinv (",", dialog.get_visible_collage_rows_for_widget_test ()),
+        "Collage Size,Collage Format,Compression Level", "PNG shows only its compression row");
+    assert_contains (dialog.get_collage_switch_subtitle_for_widget_test (), "-collage.png",
+        "PNG sidecar subtitle");
+
+    dialog.select_collage_format_for_widget_test (CollageFormat.JPEG);
+    assert_string_equal (string.joinv (",", dialog.get_visible_collage_rows_for_widget_test ()),
+        "Collage Size,Collage Format,JPEG Quality (q),Chroma Subsampling",
+        "JPEG shows only quality and subsampling");
+    assert_contains (dialog.get_collage_switch_subtitle_for_widget_test (), "-collage.jpg",
+        "JPEG sidecar subtitle");
+
+    dialog.select_collage_format_for_widget_test (CollageFormat.JXL);
+    assert_string_equal (string.joinv (",", dialog.get_visible_collage_rows_for_widget_test ()),
+        "Collage Size,Collage Format,Lossless,Speed,Compression", "JXL shows only its three controls");
+    assert_contains (dialog.get_collage_switch_subtitle_for_widget_test (), "-collage.jxl",
+        "JXL sidecar subtitle");
+    dialog.select_collage_lossless_for_widget_test (true);
+    assert_false (dialog.is_collage_distance_sensitive_for_widget_test (),
+        "lossless disables the distance control");
+    dialog.select_collage_lossless_for_widget_test (false);
+    assert_true (dialog.is_collage_distance_sensitive_for_widget_test (),
+        "lossy enables the distance control");
+
+    dialog.set_collage_enabled_for_widget_test (false);
+    assert_true (dialog.get_visible_collage_rows_for_widget_test ().length == 0,
+        "disabling the sidecar hides all options");
+}
+
+private void test_collage_window_refreshes_format () {
+    if (!ensure_gtk_widget_tests_available ()) return;
+
+    var app_settings = AppSettings.get_default ();
+    var saved = app_settings.snapshot_collage_settings ();
+    var window = new CollageWindow (null);
+    window.set_source_path_for_widget_test ("/tmp/collage-widget-source.mkv");
+    try {
+        var collage = new CollageOutputSettings () {
+            size = CollageSize.UHD_4K, format = CollageFormat.JPEG,
+            jpeg_subsampling = CollageJpegSubsampling.YUV422, jpeg_quality = 5
+        };
+        app_settings.set_collage_settings (collage);
+        app_settings.settings_changed ();
+        assert_contains (window.get_description_for_widget_test (), "4×3 JPEG (4:2:2, q 5) — 3840 × 1620",
+            "open window updates the size and JPEG quality summary");
+        assert_contains (window.get_output_preview_for_widget_test (), "-collage.jpg",
+            "open window updates its JPEG path");
+
+        collage.format = CollageFormat.JXL;
+        collage.jxl_lossless = true;
+        collage.jxl_effort = 5;
+        app_settings.set_collage_settings (collage);
+        app_settings.settings_changed ();
+        assert_contains (window.get_description_for_widget_test (), "4×3 JXL (lossless, effort 5)",
+            "open window updates the JXL quality summary");
+        assert_contains (window.get_output_preview_for_widget_test (), "-collage.jxl",
+            "open window updates its JXL path");
+    } finally {
+        window.close ();
+        app_settings.set_collage_settings (saved);
+        app_settings.settings_changed ();
+    }
+}
+
+private void test_collage_format_paths_and_argv () {
+    string dir = prepared_fixture_dir ();
+    if (dir.length == 0) return;
+
+    try {
+        string source = Path.build_filename (dir, "clip [draft] 'one'.mkv");
+        var settings = new CollageOutputSettings () { png_compression_level = 9 };
+        string png = ConversionUtils.build_collage_output_path (source);
+        assert_string_equal (Path.get_basename (png), "clip [draft] 'one'-collage.png",
+            "default path preserves special characters");
+        if (!write_prepared_test_file (png, "existing image")) return;
+
+        foreach (CollageFormat format in CollageFormat.all ()) {
+            string path = ConversionUtils.build_collage_output_path (source, format);
+            assert_true (path.has_suffix ("-collage." + format.extension ()), "matching sidecar extension");
+            if (format != CollageFormat.PNG) {
+                assert_string_equal (ConversionUtils.resolve_collage_output_path (source, false, format),
+                    path, "a PNG does not collide with other output formats");
+                if (!write_prepared_test_file (path, "existing image")) return;
+            }
+            string numbered = path.substring (0, path.last_index_of_char ('.')) + "-1." + format.extension ();
+            assert_string_equal (ConversionUtils.resolve_collage_output_path (source, false, format),
+                numbered, "automatic rename preserves the selected extension");
+            assert_string_equal (ConversionUtils.resolve_collage_output_path (source, true, format),
+                path, "overwrite uses the original path");
+
+            var reserved = new HashTable<string, bool> (str_hash, str_equal);
+            assert_string_equal (ConversionUtils.resolve_collage_output_path_with_reserved (
+                source, reserved, false, format), numbered, "trim reserves the numbered path");
+            assert_true (ConversionUtils.resolve_collage_output_path_with_reserved (
+                source, reserved, false, format).has_suffix ("-2." + format.extension ()),
+                "trim reserves distinct paths for repeated outputs");
+
+            settings.format = format;
+            string[] argv = ConversionUtils.build_collage_argv ("ffmpeg", source, path, 1.0, 0.0, false, settings);
+            assert_array_occurrence_count (argv, source, 12, "source stays one argument at every seek");
+            assert_string_equal (argv[argv.length - 1], path, "destination stays one argument");
+            assert_array_has_adjacent_pair (argv, "-map", "[outv]", "collage stream mapping");
+            assert_array_has_adjacent_pair (argv, "-frames:v", "1", "single output frame");
+            assert_array_has_adjacent_pair (argv, "-update", "1", "single image path");
+            if (format == CollageFormat.PNG) {
+                assert_array_has_adjacent_pair (argv, "-c:v", "png", "PNG encoder");
+                assert_array_has_adjacent_pair (argv, "-compression_level", "9", "PNG compression");
+            }
+        }
+
+        settings.format = CollageFormat.JPEG;
+        settings.jpeg_quality = 12;
+        foreach (CollageJpegSubsampling subsampling in CollageJpegSubsampling.all ()) {
+            settings.jpeg_subsampling = subsampling;
+            string[] argv = ConversionUtils.build_collage_argv ("ffmpeg", source, "out.jpg", 1.0, 0.0, false, settings);
+            assert_array_has_adjacent_pair (argv, "-c:v", "mjpeg", "JPEG encoder");
+            assert_array_has_adjacent_pair (argv, "-pix_fmt", subsampling.pixel_format (), "JPEG subsampling");
+            assert_array_has_adjacent_pair (argv, "-color_range", "pc", "JPEG full range");
+            assert_array_has_adjacent_pair (argv, "-q:v", "12", "JPEG quality");
+        }
+
+        settings.format = CollageFormat.JXL;
+        settings.jxl_lossless = true;
+        settings.jxl_distance = 4.5;
+        settings.jxl_effort = 3;
+        string[] lossless = ConversionUtils.build_collage_argv ("ffmpeg", source, "out.jxl", 1.0, 0.0, false, settings);
+        assert_array_has_adjacent_pair (lossless, "-c:v", "libjxl", "JXL encoder");
+        assert_array_has_adjacent_pair (lossless, "-distance", "0", "lossless JXL ignores configured distance");
+        assert_array_has_adjacent_pair (lossless, "-effort", "3", "JXL encoder effort");
+        settings.jxl_lossless = false;
+        string[] lossy = ConversionUtils.build_collage_argv ("ffmpeg", source, "out.jxl", 1.0, 0.0, false, settings);
+        assert_array_has_adjacent_pair (lossy, "-distance", "4.50", "lossy JXL uses configured distance");
+    } finally {
+        cleanup_bulk_fixture_tree (dir);
+    }
+}
+
+private void test_collage_jxl_distance_comma_locale () {
+    string old_locale = Intl.setlocale (LocaleCategory.NUMERIC, null);
+    if (Intl.setlocale (LocaleCategory.NUMERIC, "de_DE.UTF-8") == null) {
+        Test.skip ("de_DE.UTF-8 is required to exercise a comma decimal locale");
+        return;
+    }
+
+    try {
+        assert_string_equal ("%.1f".printf (1.5), "1,5", "test locale uses a comma");
+        var settings = new CollageOutputSettings () { format = CollageFormat.JXL, jxl_distance = 1.5 };
+        string[] argv = ConversionUtils.build_collage_argv ("ffmpeg", "input.mkv", "out.jxl", 1, 0, false, settings);
+        assert_array_has_adjacent_pair (argv, "-distance", "1.50", "FFmpeg still receives a dot");
+        var kf = new KeyFile ();
+        kf.set_double ("General", "collage_jxl_distance", settings.jxl_distance);
+        assert_contains (kf.to_data (), "collage_jxl_distance=1.5", "settings also use a dot");
+    } finally {
+        Intl.setlocale (LocaleCategory.NUMERIC, old_locale);
+    }
+}
+
 // Runs a collage and reports either the finished image's dimensions or the
 // message the user would see. Used to pin down how odd inputs are handled.
 private string run_collage_for_test (string path, out string failure) {
@@ -7500,6 +7663,91 @@ private void test_collage_size_preference_persists () {
     }
 }
 
+private void assert_collage_settings_equal (CollageOutputSettings actual,
+                                            CollageOutputSettings expected,
+                                            string context) {
+    assert_true (actual.size == expected.size && actual.format == expected.format
+        && actual.png_compression_level == expected.png_compression_level
+        && actual.jpeg_quality == expected.jpeg_quality && actual.jpeg_subsampling == expected.jpeg_subsampling
+        && actual.jxl_lossless == expected.jxl_lossless && actual.jxl_effort == expected.jxl_effort
+        && actual.jxl_distance == expected.jxl_distance, context);
+}
+
+private void test_collage_format_settings () {
+    foreach (CollageFormat format in CollageFormat.all ())
+        assert_true (CollageFormat.from_string (format.to_string ()) == format, "format round trip");
+    assert_true (CollageFormat.from_string (" JPG ") == CollageFormat.JPEG, "JPEG alias is accepted");
+    assert_true (CollageFormat.from_string ("unknown") == CollageFormat.PNG, "unknown formats default to PNG");
+    foreach (CollageJpegSubsampling value in CollageJpegSubsampling.all ())
+        assert_true (CollageJpegSubsampling.from_string (value.to_string ()) == value, "subsampling round trip");
+    assert_true (CollageJpegSubsampling.from_string ("440") == CollageJpegSubsampling.YUV420,
+        "unsupported subsampling defaults to 4:2:0");
+    foreach (CollageJxlSpeed speed in CollageJxlSpeed.all ())
+        assert_true (CollageJxlSpeed.from_effort (speed.to_effort ()) == speed, "effort round trip");
+    assert_true (CollageJxlSpeed.from_effort (-1) == CollageJxlSpeed.LIGHTNING
+        && CollageJxlSpeed.from_effort () == CollageJxlSpeed.SQUIRREL
+        && CollageJxlSpeed.from_effort (42) == CollageJxlSpeed.TORTOISE, "effort defaults and bounds");
+
+    string root = prepared_fixture_dir ();
+    if (root.length == 0) return;
+
+    var selected = new CollageOutputSettings () {
+        size = CollageSize.UHD_8K, format = CollageFormat.JXL, png_compression_level = 3,
+        jpeg_quality = 15, jpeg_subsampling = CollageJpegSubsampling.YUV444,
+        jxl_lossless = true, jxl_effort = 8, jxl_distance = 4.5
+    };
+    var baseline = new CollageOutputSettings ();
+    var app = AppSettings.get_default ();
+    var saved = app.snapshot_collage_settings ();
+    try {
+        string config = Path.build_filename (root, AppIdentity.CONFIG_DIR);
+        DirUtils.create_with_parents (config, 0700);
+        string ini = Path.build_filename (config, "settings.ini");
+        if (!write_prepared_test_file (ini, "[general]\ncollage_size=4k\n")) return;
+        var settings = AppSettings.create_for_test (root);
+        assert_collage_settings_equal (settings.snapshot_collage_settings (),
+            new CollageOutputSettings () { size = CollageSize.UHD_4K }, "legacy config retains its size and defaults to PNG");
+
+        if (!write_prepared_test_file (ini, "[general]\ncollage_format=unknown\ncollage_png_compression=99\n"
+            + "collage_jpeg_quality=-5\ncollage_jpeg_subsampling=invalid\ncollage_jxl_effort=42\ncollage_jxl_distance=-5\n"))
+            return;
+        settings = AppSettings.create_for_test (root);
+        assert_collage_settings_equal (settings.snapshot_collage_settings (),
+            new CollageOutputSettings () { png_compression_level = 9, jxl_effort = 9, jxl_distance = 0.5 },
+            "persisted values clamp to supported encoder ranges");
+
+        if (!write_prepared_test_file (ini, "[general]\ncollage_jxl_distance=nan\n")) return;
+        settings = AppSettings.create_for_test (root);
+        assert_collage_settings_equal (settings.snapshot_collage_settings (), baseline,
+            "non-finite distance uses its default");
+        if (!write_prepared_test_file (ini, "[general]\ncollage_jxl_distance=2.3\n")) return;
+        settings = AppSettings.create_for_test (root);
+        assert_true (settings.snapshot_collage_settings ().jxl_distance == 2.5,
+            "persisted distance rounds to the nearest half step");
+
+        settings.set_collage_settings (selected);
+        settings.save ();
+        var reloaded = AppSettings.create_for_test (root);
+        assert_collage_settings_equal (reloaded.snapshot_collage_settings (), selected,
+            "all collage settings survive reload");
+        reloaded.reset_to_defaults ();
+        assert_collage_settings_equal (AppSettings.create_for_test (root).snapshot_collage_settings (),
+            baseline, "reset restores and persists default collage settings");
+
+        app.set_collage_settings (selected);
+        var runtime = ConversionRuntimeOptions.capture_current ();
+        var copy = runtime.copy ();
+        app.set_collage_settings (baseline);
+        assert_collage_settings_equal (runtime.collage_settings, selected, "runtime settings survive preference edits");
+        runtime.collage_settings.jpeg_quality = 2;
+        runtime.collage_settings.format = CollageFormat.JPEG;
+        assert_collage_settings_equal (copy.collage_settings, selected, "runtime copy owns its settings");
+    } finally {
+        app.set_collage_settings (saved);
+        cleanup_bulk_fixture_tree (root);
+    }
+}
+
 private void test_quality_ceiling_preference_persists () {
     string? config_root = null;
     try {
@@ -8868,7 +9116,7 @@ private void restore_prepared_runtime_preferences (ConversionRuntimeOptions save
     settings.ffmpeg_path = saved.ffmpeg_path;
     settings.ffprobe_path = saved.ffprobe_path;
     settings.generate_collage_thumbnail = saved.generate_collage_thumbnail;
-    settings.collage_size = saved.collage_size;
+    settings.set_collage_settings (saved.collage_settings);
     settings.overwrite_enabled = saved.overwrite_enabled;
 }
 
@@ -10122,6 +10370,424 @@ private void test_bulk_quality_x265 () { run_bulk_real_codec_case (1, true); }
 private void test_bulk_quality_vp9 () { run_bulk_real_codec_case (2, true); }
 private void test_bulk_quality_svt_av1 () { run_bulk_real_codec_case (3, true); }
 
+private const string WITHOUT_JXL_ENCODERS =
+    "Encoders:\n V..... = Video\n V....D libjxl_anim Animated JPEG XL\n V....D png PNG (libjxl)\n";
+private const string WITH_JXL_ENCODERS = "Encoders:\n V....D\tlibjxl  JPEG XL\n";
+
+private bool write_collage_encoder_stub (string path, bool supports_jxl, string? ffmpeg = null) {
+    string listing = supports_jxl ? WITH_JXL_ENCODERS : WITHOUT_JXL_ENCODERS;
+    string script = "#!/bin/sh\n"
+        + "if [ \"$1\" = -hide_banner ] && [ \"$2\" = -encoders ]; then\n"
+        + "  printf '%s' " + Shell.quote (listing) + "\n  exit 0\nfi\n";
+    if (ffmpeg != null)
+        script += "exec " + Shell.quote (ffmpeg) + " \"$@\"\n";
+    return write_prepared_test_file (path, script, true);
+}
+
+private void test_collage_jxl_capability () {
+    assert_true (FfmpegRuntimeCapabilities.encoder_listing_has_libjxl (WITH_JXL_ENCODERS),
+        "exact video encoder token matches with tab whitespace");
+    assert_false (FfmpegRuntimeCapabilities.encoder_listing_has_libjxl (WITHOUT_JXL_ENCODERS
+        + " A....D libjxl Audio\n"), "animated encoder, description mentions and audio entries do not match");
+
+    string dir = prepared_fixture_dir ();
+    if (dir.length == 0) return;
+    try {
+        var cancellable = new Cancellable ();
+        string wrapper = Path.build_filename (dir, "ffmpeg stub");
+        if (!write_collage_encoder_stub (wrapper, false)) return;
+        assert_contains (FfmpegRuntimeCapabilities.check_jxl_encoder (wrapper, cancellable) ?? "",
+            "libjxl encoder", "configured binary without libjxl reports the missing encoder");
+
+        if (!write_collage_encoder_stub (wrapper, true)) return;
+        assert_true (FfmpegRuntimeCapabilities.check_jxl_encoder (wrapper, cancellable) == null,
+            "replacing the binary refreshes the cached encoder result");
+    } finally {
+        cleanup_bulk_fixture_tree (dir);
+    }
+}
+
+private void test_collage_jxl_preferences_warning () {
+    if (!ensure_gtk_widget_tests_available ()) return;
+    string dir = prepared_fixture_dir ();
+    if (dir.length == 0) return;
+    try {
+        string unsupported = Path.build_filename (dir, "without-jxl");
+        string supported = Path.build_filename (dir, "with-jxl");
+        if (!write_collage_encoder_stub (unsupported, false) || !write_collage_encoder_stub (supported, true))
+            return;
+
+        var dialog = new SettingsDialog ();
+        dialog.set_collage_enabled_for_widget_test (true);
+        dialog.select_collage_format_for_widget_test (CollageFormat.JXL);
+        dialog.set_ffmpeg_path_for_widget_test (unsupported);
+        assert_true (spin_main_context_until_deadline (() => {
+            return dialog.get_collage_format_subtitle_for_widget_test ().contains ("does not include the libjxl");
+        }, 5000), "Preferences warns when the selected FFmpeg lacks libjxl");
+        assert_contains (dialog.get_collage_switch_subtitle_for_widget_test (), "-collage.jxl",
+            "checking an unsupported binary preserves the selected format");
+        dialog.set_ffmpeg_path_for_widget_test (supported);
+        assert_true (spin_main_context_until_deadline (() => {
+            return dialog.get_collage_format_subtitle_for_widget_test () == CollageFormat.JXL.get_description ();
+        }, 5000), "changing to an FFmpeg with libjxl clears the warning");
+    } finally {
+        cleanup_bulk_fixture_tree (dir);
+    }
+}
+
+private string probe_collage_stream (string ffprobe, string path, string fields) {
+    string output, diagnostic;
+    int code = run_command_for_test ({
+        ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=" + fields,
+        "-of", "default=nw=1", path
+    }, out output, out diagnostic, "probe collage output");
+    assert_true (code == 0, "collage is readable: " + diagnostic);
+    return output;
+}
+
+private int64 render_test_collage (string ffmpeg, string source, string output,
+                                   CollageOutputSettings settings, int bit_depth) throws Error {
+    string stdout_text, stderr_text;
+    string[] argv = ConversionUtils.build_collage_argv (ffmpeg, source, output, 0.9, 0, false, settings, bit_depth);
+    int code = run_command_for_test (argv, out stdout_text, out stderr_text, "render collage");
+    assert_true (code == 0, "FFmpeg writes the requested collage: " + stderr_text);
+    return File.new_for_path (output).query_info ("standard::size", FileQueryInfoFlags.NONE).get_size ();
+}
+
+private void run_collage_real_encoder_case (CollageFormat format) {
+    string? ffmpeg = Environment.find_program_in_path ("ffmpeg");
+    string? ffprobe = Environment.find_program_in_path ("ffprobe");
+    if (ffmpeg == null || ffprobe == null) {
+        Test.skip ("FFmpeg and FFprobe are required for collage integration");
+        return;
+    }
+    if (format == CollageFormat.JXL) {
+        string? issue = FfmpegRuntimeCapabilities.check_jxl_encoder (ffmpeg, new Cancellable ());
+        if (issue != null) { Test.skip (issue); return; }
+    }
+
+    string dir = prepared_fixture_dir ();
+    if (dir.length == 0) return;
+    try {
+        string input = Path.build_filename (dir, "source [10-bit] 'clip'.mkv");
+        string output = ConversionUtils.build_collage_output_path (input, format);
+        string stdout_text, stderr_text;
+        int code = run_command_for_test ({
+            ffmpeg, "-v", "error", "-f", "lavfi", "-i",
+            "testsrc2=size=320x180:rate=12:duration=1,format=yuv420p10le",
+            "-c:v", "ffv1", input
+        }, out stdout_text, out stderr_text, "create 10-bit collage source");
+        assert_true (code == 0, "10-bit fixture is generated: " + stderr_text);
+        if (code != 0) return;
+
+        var runner = new ProcessRunner ();
+        int bit_depth;
+        bool has_alpha;
+        bool has_video = FfprobeUtils.probe_video_stream_format (
+            input, out bit_depth, out has_alpha, runner.execute_capture, ffprobe);
+        assert_true (has_video && bit_depth == 10 && !has_alpha, "fixture probe reports 10-bit video without alpha");
+
+        var settings = new CollageOutputSettings () { size = CollageSize.HD_720, format = format };
+        switch (format) {
+            case CollageFormat.PNG:
+                settings.png_compression_level = 0;
+                int64 uncompressed = render_test_collage (ffmpeg, input, output, settings, bit_depth);
+                string first_probe = probe_collage_stream (ffprobe, output, "codec_name,pix_fmt");
+                assert_contains (first_probe, "codec_name=png", "level 0 writes a valid PNG");
+                assert_contains (first_probe, "pix_fmt=rgb48", "PNG preserves high bit depth");
+                settings.png_compression_level = 9;
+                assert_true (render_test_collage (ffmpeg, input, output, settings, bit_depth) < uncompressed,
+                    "PNG level 9 produces a smaller image");
+                assert_string_equal (probe_collage_stream (ffprobe, output, "codec_name,pix_fmt"), first_probe,
+                    "PNG level 9 preserves format and bit depth");
+                break;
+            case CollageFormat.JPEG:
+                int64 high_quality = 0;
+                foreach (CollageJpegSubsampling value in CollageJpegSubsampling.all ()) {
+                    settings.jpeg_subsampling = value;
+                    high_quality = render_test_collage (ffmpeg, input, output, settings, bit_depth);
+                    string probe = probe_collage_stream (ffprobe, output, "codec_name,pix_fmt,color_range");
+                    assert_contains (probe, "codec_name=mjpeg", "valid JPEG");
+                    assert_contains (probe, "pix_fmt=yuvj" + value.to_string () + "p", "JPEG chroma subsampling");
+                    assert_contains (probe, "color_range=pc", "JPEG is full range");
+                }
+                settings.jpeg_quality = 31;
+                assert_true (render_test_collage (ffmpeg, input, output, settings, bit_depth) < high_quality,
+                    "q 31 is smaller than q 2 at the same subsampling");
+                break;
+            case CollageFormat.JXL:
+                settings.jxl_effort = 3;
+                settings.jxl_lossless = true;
+                render_test_collage (ffmpeg, input, output, settings, bit_depth);
+                string lossless = probe_collage_stream (ffprobe, output, "codec_name,pix_fmt");
+                assert_contains (lossless, "codec_name=jpegxl", "valid lossless JXL");
+                assert_contains (lossless, "pix_fmt=rgb48", "lossless JXL preserves high bit depth");
+                settings.jxl_lossless = false;
+                int64 visually_lossless = render_test_collage (ffmpeg, input, output, settings, bit_depth);
+                assert_contains (probe_collage_stream (ffprobe, output, "codec_name"),
+                    "codec_name=jpegxl", "valid visually lossless JXL");
+                settings.jxl_distance = 10;
+                assert_true (render_test_collage (ffmpeg, input, output, settings, bit_depth) < visually_lossless,
+                    "higher Butteraugli distance makes a smaller JXL");
+                assert_contains (probe_collage_stream (ffprobe, output, "codec_name"), "codec_name=jpegxl",
+                    "valid higher-distance JXL");
+                break;
+        }
+    } catch (Error e) {
+        Test.fail_printf ("real collage encoder test failed: %s", e.message);
+    } finally {
+        cleanup_bulk_fixture_tree (dir);
+    }
+}
+
+private void test_collage_real_png () { run_collage_real_encoder_case (CollageFormat.PNG); }
+private void test_collage_real_jpeg () { run_collage_real_encoder_case (CollageFormat.JPEG); }
+private void test_collage_real_jxl () { run_collage_real_encoder_case (CollageFormat.JXL); }
+
+private void test_collage_standalone_keeps_high_bit_depth_alpha () {
+    string? ffmpeg = Environment.find_program_in_path ("ffmpeg");
+    string? ffprobe = Environment.find_program_in_path ("ffprobe");
+    if (ffmpeg == null || ffprobe == null) {
+        Test.skip ("FFmpeg and FFprobe are required for high-bit-depth PNG integration");
+        return;
+    }
+    string dir = prepared_fixture_dir ();
+    if (dir.length == 0) return;
+    var app = AppSettings.get_default ();
+    var saved = ConversionRuntimeOptions.capture_current ();
+    try {
+        string input = Path.build_filename (dir, "partly transparent.mkv");
+        string stdout_text, stderr_text;
+        int code = run_command_for_test ({
+            ffmpeg, "-v", "error", "-f", "lavfi", "-i",
+            "color=red@0.5:size=128x72:rate=12:duration=1,format=rgba64le",
+            "-c:v", "ffv1", input
+        }, out stdout_text, out stderr_text, "create high-bit-depth alpha video");
+        assert_true (code == 0, "alpha source is generated: " + stderr_text);
+        if (code != 0) return;
+
+        app.ffmpeg_path = ffmpeg;
+        app.ffprobe_path = ffprobe;
+        app.set_collage_settings (new CollageOutputSettings () { size = CollageSize.HD_720 });
+        string failure;
+        assert_string_equal (run_collage_for_test (input, out failure), "1280,540", "standalone PNG render");
+        assert_string_equal (failure, "", "standalone high-bit-depth PNG succeeds");
+        string output = ConversionUtils.build_collage_output_path (input);
+        assert_contains (probe_collage_stream (ffprobe, output, "pix_fmt"), "pix_fmt=rgba64be",
+            "standalone PNG retains high bit depth and alpha");
+    } finally {
+        restore_prepared_runtime_preferences (saved);
+        cleanup_bulk_fixture_tree (dir);
+    }
+}
+
+private void test_collage_standalone_snapshot_and_missing_jxl () {
+    string? ffmpeg = Environment.find_program_in_path ("ffmpeg");
+    string? ffprobe = Environment.find_program_in_path ("ffprobe");
+    if (ffmpeg == null || ffprobe == null) {
+        Test.skip ("FFmpeg and FFprobe are required for standalone collage integration");
+        return;
+    }
+    string dir = prepared_fixture_dir ();
+    if (dir.length == 0) return;
+    var app = AppSettings.get_default ();
+    var saved = ConversionRuntimeOptions.capture_current ();
+    var runner = new CollageRunner ();
+    string? failure = null;
+    string? written = null;
+    runner.collage_done.connect ((result) => { written = result.primary_file_path; });
+    runner.collage_failed.connect ((message) => { failure = message; });
+    runner.collage_cancelled.connect ((message) => { failure = message; });
+
+    try {
+        string input = Path.build_filename (dir, "source.mkv");
+        if (!make_bulk_synthetic_source (ffmpeg, input)) return;
+        string wrapper = Path.build_filename (dir, "ffmpeg-without-jxl");
+        if (!write_collage_encoder_stub (wrapper, false, ffmpeg)) return;
+        app.ffmpeg_path = wrapper;
+        app.ffprobe_path = ffprobe;
+        app.collage_format = CollageFormat.JXL;
+        runner.run (input);
+        assert_true (spin_main_context_until_deadline (() => { return failure != null; }, 5000),
+            "standalone JXL reports the missing encoder");
+        assert_contains (failure ?? "", "Choose an FFmpeg build with libjxl", "error explains how to proceed");
+        assert_true (written == null, "unsupported JXL publishes no image");
+
+        failure = null;
+        app.set_collage_settings (new CollageOutputSettings () {
+            size = CollageSize.HD_720, format = CollageFormat.JPEG, jpeg_subsampling = CollageJpegSubsampling.YUV444
+        });
+        runner = new CollageRunner ();
+        runner.collage_done.connect ((result) => { written = result.primary_file_path; });
+        runner.collage_failed.connect ((message) => { failure = message; });
+        runner.collage_cancelled.connect ((message) => { failure = message; });
+        runner.run (input);
+        // Changes after launch should affect only the next run.
+        app.ffmpeg_path = "/invalid/ffmpeg";
+        app.ffprobe_path = "/invalid/ffprobe";
+        app.set_collage_settings (new CollageOutputSettings ());
+        assert_true (spin_main_context_until_deadline (() => {
+            return failure != null || written != null;
+        }, 15000), "standalone JPEG run finishes");
+        assert_string_equal (written ?? "", ConversionUtils.build_collage_output_path (input, CollageFormat.JPEG),
+            "standalone JPEG keeps its captured format: " + (failure ?? ""));
+        if (written != null) {
+            string probe = probe_collage_stream (ffprobe, written, "codec_name,width,pix_fmt");
+            assert_contains (probe, "width=1280", "standalone keeps its captured size");
+            assert_contains (probe, "pix_fmt=yuvj444p", "standalone keeps its captured subsampling");
+        }
+    } finally {
+        runner.cancel ();
+        restore_prepared_runtime_preferences (saved);
+        cleanup_bulk_fixture_tree (dir);
+    }
+}
+
+private void run_bulk_collage_case (CollageFormat format, bool missing_jxl = false) {
+    if (!ensure_gtk_widget_tests_available ()) return;
+    string? ffmpeg = Environment.find_program_in_path ("ffmpeg");
+    string? ffprobe = Environment.find_program_in_path ("ffprobe");
+    if (ffmpeg == null || ffprobe == null) {
+        Test.skip ("FFmpeg and FFprobe are required for bulk collage integration");
+        return;
+    }
+    string stdout_text, stderr_text;
+    if (run_command_for_test ({ ffmpeg, "-hide_banner", "-encoders" }, out stdout_text, out stderr_text,
+            "inspect FFmpeg encoders") != 0 || !stdout_text.contains (" libx264 ")) {
+        Test.skip ("libx264 is required for the synthetic conversion");
+        return;
+    }
+    if (format == CollageFormat.JXL && !missing_jxl
+        && !FfmpegRuntimeCapabilities.encoder_listing_has_libjxl (stdout_text)) {
+        Test.skip ("libjxl is required to publish a real JPEG XL sidecar");
+        return;
+    }
+
+    string dir = prepared_fixture_dir ();
+    if (dir.length == 0) return;
+    var capture = new BulkQueueCapture ();
+    bool started = false;
+    try {
+        string input = Path.build_filename (dir, "bulk source.mkv");
+        if (!make_bulk_synthetic_source (ffmpeg, input)) return;
+        string binary = ffmpeg;
+        if (missing_jxl) {
+            binary = Path.build_filename (dir, "ffmpeg-without-jxl");
+            if (!write_collage_encoder_stub (binary, false, ffmpeg)) return;
+        }
+        var settings = new BulkConversionSettings ();
+        settings.codec = "x264";
+        settings.codec_settings.container = ContainerExt.MKV;
+        settings.codec_settings.audio_settings.enabled = false;
+        settings.builder_settings = new X264BuilderSnapshot () { preset = "ultrafast", crf = 24 };
+        settings.runtime_options.ffmpeg_path = binary;
+        settings.runtime_options.ffprobe_path = ffprobe;
+        settings.runtime_options.generate_collage_thumbnail = true;
+        settings.runtime_options.collage_settings = new CollageOutputSettings () {
+            size = CollageSize.HD_720, format = format, jxl_effort = 3
+        };
+
+        capture.start (dir, Path.build_filename (dir, "output"), settings, true, 881, false);
+        started = true;
+        assert_true (capture.wait_for_callbacks (1, 30000), "bulk conversion and optional collage finish");
+        assert_true (capture.controller.items.length == 1, "bulk queue contains one source");
+        if (capture.controller.items.length != 1) return;
+        BulkItem item = capture.controller.items[0];
+        assert_string_equal (item.state, "completed", "primary conversion remains completed: " + item.status);
+        string reason;
+        bool usable = FfprobeUtils.output_file_is_usable (item.output_path, out reason, null, ffprobe);
+        assert_true (usable, "primary video is usable: " + reason);
+        string collage = ConversionUtils.build_collage_output_path (item.output_path, format);
+        assert_false (FileUtils.test (ConversionUtils.build_collage_output_path (item.output_path), FileTest.EXISTS),
+            "bulk does not publish a non-PNG collage with a PNG extension");
+        if (missing_jxl) {
+            assert_true (capture.published_count == 1, "only the video is published when libjxl is unavailable");
+            assert_false (FileUtils.test (collage, FileTest.EXISTS), "no unsupported JXL sidecar is left behind");
+        } else {
+            assert_true (capture.published_count == 2, "bulk publishes the video and collage together");
+            string codec = format == CollageFormat.JPEG ? "mjpeg" : "jpegxl";
+            assert_contains (probe_collage_stream (ffprobe, collage, "codec_name"),
+                "codec_name=" + codec, "published sidecar content matches the extension");
+        }
+    } finally {
+        capture.controller.cancel ();
+        if (started)
+            capture.wait_for_callbacks (1, 15000);
+        cleanup_bulk_fixture_tree (dir);
+    }
+}
+
+private void test_bulk_publishes_jpeg_collage () { run_bulk_collage_case (CollageFormat.JPEG); }
+private void test_bulk_publishes_jxl_collage () { run_bulk_collage_case (CollageFormat.JXL); }
+private void test_bulk_keeps_video_without_jxl () { run_bulk_collage_case (CollageFormat.JXL, true); }
+
+private void test_trim_collage_format_and_optional_failure () {
+    string? ffmpeg = Environment.find_program_in_path ("ffmpeg");
+    string? ffprobe = Environment.find_program_in_path ("ffprobe");
+    if (ffmpeg == null || ffprobe == null) {
+        Test.skip ("FFmpeg and FFprobe are required for trim collage integration");
+        return;
+    }
+
+    string dir = prepared_fixture_dir ();
+    if (dir.length == 0) return;
+    var app = AppSettings.get_default ();
+    var saved = ConversionRuntimeOptions.capture_current ();
+    try {
+        string input = Path.build_filename (dir, "trim source.mkv");
+        if (!make_bulk_synthetic_source (ffmpeg, input)) return;
+        string binary = Path.build_filename (dir, "ffmpeg-without-jxl");
+        if (!write_collage_encoder_stub (binary, false, ffmpeg)) return;
+        app.ffmpeg_path = binary;
+        app.ffprobe_path = ffprobe;
+        app.generate_collage_thumbnail = true;
+
+        foreach (CollageFormat format in new CollageFormat[] { CollageFormat.JPEG, CollageFormat.JXL }) {
+            app.set_collage_settings (new CollageOutputSettings () {
+                size = CollageSize.HD_720, format = format
+            });
+            var runner = new TrimRunner ();
+            runner.input_file = input;
+            runner.output_folder = dir;
+            runner.primary_output_path = Path.build_filename (dir, format.to_string () + "-trimmed.mkv");
+            var segments = new GenericArray<TrimSegment> ();
+            segments.add (new TrimSegment (0, 1));
+            runner.set_segments (segments);
+            OperationOutputResult? result = null;
+            string? failure = null;
+            runner.export_done.connect ((finished) => { result = finished; });
+            runner.export_failed.connect ((message) => { failure = message; });
+            runner.export_cancelled.connect ((message) => { failure = message; });
+            runner.run ();
+            app.collage_format = CollageFormat.PNG;
+            if (!spin_main_context_until_deadline (() => { return result != null || failure != null; }, 15000)) {
+                runner.cancel ();
+                spin_main_context_until_deadline (() => { return result != null || failure != null; }, 5000);
+                Test.fail_printf ("trim and optional collage timed out");
+                return;
+            }
+            assert_true (result != null, "the primary trim export succeeds: " + (failure ?? ""));
+            if (result == null) return;
+
+            string expected = ConversionUtils.build_collage_output_path (runner.primary_output_path, format);
+            if (format == CollageFormat.JPEG) {
+                assert_array_contains (result.output_paths, expected, "trim publishes the captured JPEG sidecar");
+                assert_contains (probe_collage_stream (ffprobe, expected, "codec_name"), "codec_name=mjpeg",
+                    "trim generated a JPEG");
+            } else {
+                assert_true (result.output_paths.length == 1, "trim publishes only the finished video without libjxl");
+                assert_false (FileUtils.test (expected, FileTest.EXISTS), "trim leaves no unsupported sidecar");
+                string reason;
+                bool usable = FfprobeUtils.output_file_is_usable (runner.primary_output_path, out reason, null, ffprobe);
+                assert_true (usable, "primary trim video is usable: " + reason);
+            }
+        }
+    } finally {
+        restore_prepared_runtime_preferences (saved);
+        cleanup_bulk_fixture_tree (dir);
+    }
+}
+
 private void test_bulk_late_collage_cancellation_keeps_verified_video () {
     if (!ensure_gtk_widget_tests_available ()) return;
     string? ffmpeg = Environment.find_program_in_path ("ffmpeg");
@@ -10498,6 +11164,9 @@ void main (string[] args) {
         test_bulk_settings_copy_owns_every_per_job_input);
     Test.add_func ("/bulk-conversion/widgets/synthetic-sequential-queue-and-stop",
         test_bulk_queue_analyzes_converts_and_stops_sequentially);
+    Test.add_func ("/bulk-conversion/widgets/publishes-jpeg-collage", test_bulk_publishes_jpeg_collage);
+    Test.add_func ("/bulk-conversion/widgets/publishes-jxl-collage", test_bulk_publishes_jxl_collage);
+    Test.add_func ("/bulk-conversion/widgets/keeps-video-without-jxl", test_bulk_keeps_video_without_jxl);
     Test.add_func ("/bulk-conversion/widgets/late-collage-cancel-keeps-video",
         test_bulk_late_collage_cancellation_keeps_verified_video);
     Test.add_func ("/bulk-conversion/widgets/match-source-size-per-file",
@@ -10647,6 +11316,19 @@ void main (string[] args) {
         test_pending_overwrite_freezes_launch_file_list);
     Test.add_func ("/combine/output-path/sanitizes-before-overwrite-check",
         test_converter_output_path_is_sanitized_before_overwrite_check);
+    Test.add_func ("/app-settings/collage/format-settings", test_collage_format_settings);
+    Test.add_func ("/collage/formats/paths-and-argv", test_collage_format_paths_and_argv);
+    Test.add_func ("/collage/formats/jxl-comma-locale", test_collage_jxl_distance_comma_locale);
+    Test.add_func ("/collage/formats/jxl-encoder-capability", test_collage_jxl_capability);
+    Test.add_func ("/collage/formats/preferences-controls", test_collage_format_widgets);
+    Test.add_func ("/collage/formats/preferences-jxl-warning", test_collage_jxl_preferences_warning);
+    Test.add_func ("/collage/formats/standalone-window-updates", test_collage_window_refreshes_format);
+    Test.add_func ("/collage/formats/real-png", test_collage_real_png);
+    Test.add_func ("/collage/formats/real-jpeg", test_collage_real_jpeg);
+    Test.add_func ("/collage/formats/real-jxl", test_collage_real_jxl);
+    Test.add_func ("/collage/runner/keeps-high-bit-depth-alpha", test_collage_standalone_keeps_high_bit_depth_alpha);
+    Test.add_func ("/collage/runner/snapshot-and-missing-jxl", test_collage_standalone_snapshot_and_missing_jxl);
+    Test.add_func ("/collage/runner/trim-sidecar-and-optional-failure", test_trim_collage_format_and_optional_failure);
     Test.add_func ("/collage/runner/handles-degenerate-sources",
         test_collage_handles_degenerate_sources);
     Test.add_func ("/collage/size/row-follows-the-switch",

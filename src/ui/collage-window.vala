@@ -5,7 +5,7 @@ using GLib;
 // ═══════════════════════════════════════════════════════════════════════════════
 //  CollageWindow — Standalone window for building a collage from any video
 //
-//  Preferences already offers a "<name>-collage.png" sidecar written after each
+//  Preferences already offers a collage sidecar written after each
 //  encode. This window exposes the same 4-4-4 collage for a file the user picks
 //  directly, so an existing video can get one without being re-encoded. The
 //  image is always written beside its source: the source folder is the output
@@ -64,13 +64,6 @@ public class CollageWindow : Adw.Window {
         source_group = new Adw.PreferencesGroup ();
         source_group.set_title ("Source");
         refresh_size_description ();
-
-        // The size lives in Preferences so the sidecar and this window cannot
-        // disagree. Track changes rather than snapshotting at construction —
-        // this window is long-lived and Preferences can be edited behind it.
-        settings_handler_id = AppSettings.get_default ().settings_changed.connect (() => {
-            refresh_size_description ();
-        });
 
         source_entry = new PathBreadcrumb ("No file selected", true);
         source_entry.changed.connect (() => {
@@ -131,6 +124,11 @@ public class CollageWindow : Adw.Window {
 
         toolbar_view.set_content (content);
         set_content (toolbar_view);
+
+        settings_handler_id = AppSettings.get_default ().settings_changed.connect (() => {
+            refresh_size_description ();
+            update_output_preview ();
+        });
 
         close_request.connect (on_close_request);
     }
@@ -250,11 +248,28 @@ public class CollageWindow : Adw.Window {
     // ═════════════════════════════════════════════════════════════════════════
 
     private void refresh_size_description () {
-        CollageSize size = AppSettings.get_default ().collage_size;
+        var settings = AppSettings.get_default ().snapshot_collage_settings ();
+        string format = settings.format.get_short_label ();
+        string quality;
+        switch (settings.format) {
+            case CollageFormat.JPEG:
+                quality = "%s, q %d".printf (
+                    settings.jpeg_subsampling.get_ratio (), settings.jpeg_quality);
+                break;
+            case CollageFormat.JXL:
+                quality = settings.jxl_lossless
+                    ? "lossless"
+                    : "distance %.1f".printf (settings.jxl_distance);
+                quality += ", effort %d".printf (settings.jxl_effort);
+                break;
+            default:
+                quality = "compression %d".printf (settings.png_compression_level);
+                break;
+        }
         source_group.set_description (
-            "Twelve frames from 8%% to 96%% of the video, tiled into one 4×3 PNG — %s. Change the size in Preferences → General.".printf (
-                size.get_description ())
-        );
+            "Twelve frames from 8%% to 96%% of the video, tiled into one 4×3 %s (%s) — %s. "
+                .printf (format, quality, settings.size.get_description ())
+            + "Change the size and format in Preferences → General → Generated Outputs.");
     }
 
     private void update_output_preview () {
@@ -266,11 +281,12 @@ public class CollageWindow : Adw.Window {
 
         // resolve_ rather than build_ so the preview shows the numbered name the
         // run will actually pick when overwriting is off and the file is there.
-        string? target = ConversionUtils.resolve_collage_output_path (source);
+        CollageFormat format = AppSettings.get_default ().collage_format;
+        string? target = ConversionUtils.resolve_collage_output_path (source, null, format);
         output_row.set_subtitle (
             (target != null && target.length > 0)
                 ? target
-                : ConversionUtils.build_collage_output_path (source)
+                : ConversionUtils.build_collage_output_path (source, format)
         );
     }
 
@@ -443,6 +459,10 @@ public class CollageWindow : Adw.Window {
 
     internal bool is_generate_enabled_for_widget_test () {
         return generate_button.get_sensitive ();
+    }
+
+    internal string get_description_for_widget_test () {
+        return source_group.get_description ();
     }
 
     internal string get_output_preview_for_widget_test () {

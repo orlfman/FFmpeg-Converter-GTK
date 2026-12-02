@@ -1,6 +1,6 @@
 # Collage image format and quality settings (PNG, JPEG, JPEG XL)
 
-Status: approved — ready for implementation.
+Status: implemented in TASK-20261201-collage-formats.
 Date: 2026-12-01, America/Phoenix (UTC−07:00).
 Agent: Gemini (Gemini 4 Neon).
 Task: `TASK-20261201-collage-format-plan`.
@@ -85,7 +85,7 @@ Add enums and a small immutable-friendly settings snapshot beside `CollageSize`:
 ### 2. Persistent preferences & runtime snapshot
 
 - **`src/app/app-settings.vala`**
-  - Persist under `[General]` with safe defaults and clamping on load:
+  - Persist in the existing `[general]` group with safe defaults and clamping on load:
     - `collage_format = png` (`png|jpeg|jxl`)
     - `collage_png_compression = 6` (`0–9`)
     - `collage_jpeg_quality = 2` (`2–31`, native FFmpeg `-q:v`)
@@ -130,8 +130,9 @@ with existing callers:
       for locale-independent decimal points).
 
 **Note on 10-bit / HDR sources:**
-- `png` and `libjxl` preserve high bit depth (`rgb48be` / `rgb48le`) when fed
-  10-bit video.
+- For high-bit-depth video, the runner probes the source stream and requests
+  `rgb48be` for PNG or `rgb48le` for JPEG XL. Sources with alpha use the
+  corresponding `rgba64be` or `rgba64le` format.
 - `mjpeg` automatically converts 10-bit input to 8-bit `yuvj420p` / `yuvj422p` /
   `yuvj444p` cleanly (verified locally).
 
@@ -237,7 +238,8 @@ Update every collage caller so no path still hardcodes `.png` or `"PNG"`:
   behavior.
 - **Overwrite protection & collision naming:** `clip-collage.png`,
   `clip-collage.jpg`, and `clip-collage.jxl` coexist independently; auto-rename
-  produces `clip-collage_1.jpg` / `clip-collage_1.jxl`.
+  follows the existing collision naming convention, for example
+  `clip-collage-1.jpg` or `clip-collage-1.jxl`.
 - **Locale-independent formatting:** JXL `-distance` must always format with
   `.` via `ConversionUtils.format_ffmpeg_double ()` (never locale `,`).
 - **8K + JXL encode time:** At `7680 × 3240` (`UHD_8K`), `Kitten` (`-effort 8`)

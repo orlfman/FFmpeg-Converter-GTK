@@ -264,6 +264,194 @@ public enum CollageSize {
     }
 }
 
+public enum CollageFormat {
+    PNG,
+    JPEG,
+    JXL;
+
+    public string to_string () {
+        switch (this) {
+            case JPEG: return "jpeg";
+            case JXL:  return "jxl";
+            default:   return "png";
+        }
+    }
+
+    public static CollageFormat from_string (string value) {
+        switch (value.down ().strip ()) {
+            case "jpeg":
+            case "jpg": return JPEG;
+            case "jxl": return JXL;
+            default:    return PNG;
+        }
+    }
+
+    public string extension () {
+        return this == JPEG ? "jpg" : to_string ();
+    }
+
+    public string get_label () {
+        return this == JXL ? "JPEG XL (JXL)" : get_short_label ();
+    }
+
+    public string get_short_label () {
+        switch (this) {
+            case JPEG: return "JPEG";
+            case JXL:  return "JXL";
+            default:   return "PNG";
+        }
+    }
+
+    public string get_description () {
+        switch (this) {
+            case JPEG: return "Widely compatible, with adjustable quality and chroma subsampling.";
+            case JXL:  return "High-efficiency compression with an optional lossless mode.";
+            default:   return "Lossless compression with broad compatibility.";
+        }
+    }
+
+    public static CollageFormat[] all () {
+        return { PNG, JPEG, JXL };
+    }
+}
+
+public enum CollageJpegSubsampling {
+    YUV420,
+    YUV422,
+    YUV444;
+
+    public string to_string () {
+        switch (this) {
+            case YUV422: return "422";
+            case YUV444: return "444";
+            default:     return "420";
+        }
+    }
+
+    public static CollageJpegSubsampling from_string (string value) {
+        switch (value.strip ()) {
+            case "422": return YUV422;
+            case "444": return YUV444;
+            default:    return YUV420;
+        }
+    }
+
+    public string pixel_format () {
+        switch (this) {
+            case YUV422: return PixelFormat.YUV422P;
+            case YUV444: return PixelFormat.YUV444P;
+            default:     return PixelFormat.YUV420P;
+        }
+    }
+
+    public string get_ratio () {
+        switch (this) {
+            case YUV422: return Chroma.C422;
+            case YUV444: return Chroma.C444;
+            default:     return Chroma.C420;
+        }
+    }
+
+    public string get_label () {
+        switch (this) {
+            case YUV422: return "4:2:2 (Balanced)";
+            case YUV444: return "4:4:4 (Sharpest Color)";
+            default:     return "4:2:0 (Smallest)";
+        }
+    }
+
+    public static CollageJpegSubsampling[] all () {
+        return { YUV420, YUV422, YUV444 };
+    }
+}
+
+public enum CollageJxlSpeed {
+    LIGHTNING = 1,
+    THUNDER,
+    FALCON,
+    CHEETAH,
+    HARE,
+    WOMBAT,
+    SQUIRREL,
+    KITTEN,
+    TORTOISE;
+
+    public int to_effort () {
+        return (int) this;
+    }
+
+    public static CollageJxlSpeed from_effort (int value = 7) {
+        return (CollageJxlSpeed) value.clamp (1, 9);
+    }
+
+    public string get_label () {
+        switch (this) {
+            case LIGHTNING: return "Lightning (1 — Fastest)";
+            case THUNDER:   return "Thunder (2)";
+            case FALCON:    return "Falcon (3 — Fast)";
+            case CHEETAH:   return "Cheetah (4)";
+            case HARE:      return "Hare (5 — Balanced)";
+            case WOMBAT:    return "Wombat (6)";
+            case KITTEN:    return "Kitten (8 — Slow)";
+            case TORTOISE:  return "Tortoise (9 — Slowest)";
+            default:        return "Squirrel (7 — Default)";
+        }
+    }
+
+    public static CollageJxlSpeed[] all () {
+        return { LIGHTNING, THUNDER, FALCON, CHEETAH, HARE, WOMBAT, SQUIRREL, KITTEN, TORTOISE };
+    }
+}
+
+public class CollageOutputSettings : Object {
+    public CollageSize size = CollageSize.FHD_1080;
+    public CollageFormat format = CollageFormat.PNG;
+    public CollageJpegSubsampling jpeg_subsampling = CollageJpegSubsampling.YUV420;
+    public bool jxl_lossless = false;
+
+    private int _png_compression_level = 6;
+    private int _jpeg_quality = 2;
+    private int _jxl_effort = 7;
+    private double _jxl_distance = 1.0;
+
+    public int png_compression_level {
+        get { return _png_compression_level; }
+        set { _png_compression_level = value.clamp (0, 9); }
+    }
+
+    public int jpeg_quality {
+        get { return _jpeg_quality; }
+        set { _jpeg_quality = value.clamp (2, 31); }
+    }
+
+    public int jxl_effort {
+        get { return _jxl_effort; }
+        set { _jxl_effort = CollageJxlSpeed.from_effort (value).to_effort (); }
+    }
+
+    public double jxl_distance {
+        get { return _jxl_distance; }
+        set {
+            _jxl_distance = value.is_finite ()
+                ? (int) (value.clamp (0.5, 15.0) * 2.0 + 0.5) / 2.0
+                : 1.0;
+        }
+    }
+
+    public CollageOutputSettings copy () {
+        return new CollageOutputSettings () {
+            size = size,
+            format = format,
+            png_compression_level = png_compression_level,
+            jpeg_quality = jpeg_quality,
+            jpeg_subsampling = jpeg_subsampling,
+            jxl_lossless = jxl_lossless,
+            jxl_effort = jxl_effort,
+            jxl_distance = jxl_distance
+        };
+    }
+}
+
 // ── Container Extensions ─────────────────────────────────────────────────────
 
 namespace ContainerExt {

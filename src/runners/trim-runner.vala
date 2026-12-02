@@ -83,6 +83,7 @@ public class TrimRunner : Object {
     private bool run_active = false;
 
     private string last_output = "";
+    private ConversionRuntimeOptions collage_runtime;
     // Set when the user cancelled during the optional post-encode collage
     // pass while the primary output was already on disk. Mirrors
     // ConversionRunner's "completed with notice" handling and tells
@@ -154,6 +155,7 @@ public class TrimRunner : Object {
 
         resolved_reencode_codec_args = null;
         collage_cancellation_consumed = false;
+        collage_runtime = ConversionRuntimeOptions.capture_current ();
 
         // Fix #3: Create a ProgressTracker for consistent progress behavior
         if (progress_bar != null) {
@@ -1547,7 +1549,7 @@ public class TrimRunner : Object {
     //  INTERNAL — Collage thumbnail generation
     //
     //  Mirrors ConversionRunner's collage pass: when AppSettings has
-    //  generate_collage_thumbnail enabled, write a "<name>-collage.png"
+    //  generate_collage_thumbnail enabled, write a collage image
     //  sidecar next to each finished trim/crop output. Pure command
     //  construction lives in ConversionUtils so both runners share it.
     // ═════════════════════════════════════════════════════════════════════════
@@ -1557,20 +1559,24 @@ public class TrimRunner : Object {
         public bool attempted = false;
         public bool cancelled = false;
         public bool failed = false;
+        public string? encoder_issue;
     }
 
     private CollageRunSummary generate_collages_for_outputs (
             GenericArray<string> outputs,
             double[] fallback_durations = {}) {
         var summary = new CollageRunSummary ();
-        if (!AppSettings.get_default ().generate_collage_thumbnail) {
+        if (!collage_runtime.generate_collage_thumbnail) {
             return summary;
         }
         if (outputs.length == 0) {
             return summary;
         }
 
+        var collage_settings = collage_runtime.collage_settings;
+        string format_label = collage_settings.format.get_short_label ();
         var reserved = new HashTable<string, bool> (str_hash, str_equal);
+        bool check_jxl = collage_settings.format == CollageFormat.JXL;
 
         for (int i = 0; i < outputs.length; i++) {
             if (runner.is_cancelled ()) {
@@ -1579,17 +1585,40 @@ public class TrimRunner : Object {
             }
 
             string output_path = outputs[i];
-            if (!FfprobeUtils.has_video_stream (output_path)) {
+            int video_bit_depth;
+            bool video_has_alpha;
+            bool has_video = FfprobeUtils.probe_video_stream_format (
+                output_path, out video_bit_depth, out video_has_alpha,
+                runner.execute_capture, collage_runtime.ffprobe_path);
+            if (runner.is_cancelled ()) {
+                summary.cancelled = true;
+                break;
+            }
+            if (!has_video) {
                 log_line ("[Collage] %s has no video stream; skipping collage generation."
                     .printf (output_path));
                 continue;
             }
 
             summary.attempted = true;
+            if (check_jxl) {
+                check_jxl = false;
+                summary.encoder_issue = FfmpegRuntimeCapabilities.check_jxl_encoder (
+                    collage_runtime.ffmpeg_path, runner.get_cancellable ());
+                if (runner.is_cancelled ()) {
+                    summary.cancelled = true;
+                    break;
+                }
+                if (summary.encoder_issue != null) {
+                    log_line ("[Collage] " + summary.encoder_issue);
+                    summary.failed = true;
+                    break;
+                }
+            }
 
             string? collage_output_path =
                 ConversionUtils.resolve_collage_output_path_with_reserved (
-                    output_path, reserved);
+                    output_path, reserved, collage_runtime.overwrite_enabled, collage_settings.format);
             if (collage_output_path == null || collage_output_path.length == 0) {
                 log_line ("[Collage] Could not determine a writable output path for %s; skipping."
                     .printf (output_path));
@@ -1601,7 +1630,7 @@ public class TrimRunner : Object {
             bool single_frame_video = false;
             VideoTimelineProbeResult video_timeline =
                 FfprobeUtils.probe_video_timeline (
-                    output_path, runner.execute_capture);
+                    output_path, runner.execute_capture, collage_runtime.ffprobe_path);
             if (runner.is_cancelled ()) {
                 summary.cancelled = true;
                 break;
@@ -1638,19 +1667,21 @@ public class TrimRunner : Object {
             }
 
             string label = (outputs.length > 1)
-                ? "Generating 4-4-4 collage thumbnail (%d/%d)…".printf (
-                    i + 1, (int) outputs.length)
-                : "Generating 4-4-4 collage thumbnail…";
+                ? "Generating 4-4-4 %s collage thumbnail (%d/%d)…".printf (
+                    format_label, i + 1, (int) outputs.length)
+                : @"Generating 4-4-4 $format_label collage thumbnail…";
             report_status (label, StatusIcon.PROGRESS_ICON, StatusIcon.PROGRESS_CSS);
 
             string[] collage_cmd = ConversionUtils.build_collage_argv (
-                AppSettings.get_default ().ffmpeg_path,
+                collage_runtime.ffmpeg_path,
                 output_path,
                 collage_output_path,
                 duration_seconds,
                 video_start_time,
                 single_frame_video,
-                AppSettings.get_default ().collage_size
+                collage_settings,
+                video_bit_depth,
+                video_has_alpha
             );
             log_line ("Collage command: "
                 + ConversionUtils.format_command_for_display (collage_cmd));
@@ -1666,14 +1697,14 @@ public class TrimRunner : Object {
                     summary.cancelled = true;
                     break;
                 }
-                log_line ("[Collage] FFmpeg failed while generating the PNG collage thumbnail for "
+                log_line (@"[Collage] FFmpeg failed while generating the $format_label collage thumbnail for "
                     + output_path);
                 summary.failed = true;
                 continue;
             }
 
             if (!FileUtils.test (collage_output_path, FileTest.EXISTS)) {
-                log_line ("[Collage] FFmpeg completed but the PNG collage file was not created for "
+                log_line (@"[Collage] FFmpeg completed but the $format_label collage file was not created for "
                     + output_path);
                 summary.failed = true;
                 continue;
@@ -1730,6 +1761,7 @@ public class TrimRunner : Object {
             || (collages.attempted && !any_collages && !collages.cancelled);
         bool has_notice = has_failure || collages.cancelled;
 
+        string format_label = collage_runtime.collage_settings.format.get_short_label ();
         var status = new StringBuilder ();
         status.append (operation_label);
 
@@ -1737,7 +1769,7 @@ public class TrimRunner : Object {
             status.append (" completed");
             if (any_collages) {
                 status.append (
-                    @" — exported $(primary_outputs.length) files (+ $(collages.paths.length) collage PNG"
+                    @" — exported $(primary_outputs.length) files (+ $(collages.paths.length) $format_label collage"
                 );
                 if (collages.paths.length != 1) status.append ("s");
                 status.append (") to:\n");
@@ -1764,9 +1796,10 @@ public class TrimRunner : Object {
         }
 
         if (collages.cancelled) {
-            status.append ("\n\nCollage PNG generation was cancelled.");
+            status.append (@"\n\nCollage $format_label generation was cancelled.");
         } else if (has_failure) {
-            status.append ("\n\nCollage PNG was not generated for every output. Check the console for details.");
+            string detail = collages.encoder_issue ?? "Check the console for details.";
+            status.append (@"\n\nCollage $format_label was not generated for every output. $detail");
         }
 
         string icon = has_notice ? StatusIcon.NOTICE_ICON : StatusIcon.SUCCESS_ICON;

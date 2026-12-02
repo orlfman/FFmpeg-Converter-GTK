@@ -3,7 +3,7 @@ using GLib;
 // ═══════════════════════════════════════════════════════════════════════════════
 //  CollageRunner — On-demand 4-4-4 collage generation for an existing video
 //
-//  ConversionRunner and TrimRunner already write a "<name>-collage.png" sidecar
+//  ConversionRunner and TrimRunner already write a collage sidecar
 //  as a post-encode pass over a file they just produced. This runner performs
 //  the same pass for a file the user picked, with no encode in front of it, so
 //  there is no config-derived duration to fall back on: the video's own packet
@@ -17,7 +17,6 @@ using GLib;
 public class CollageRunner : Object {
 
     private ProcessRunner runner = new ProcessRunner ();
-    private string source_path = "";
 
     // UI reference (nullable — set before run)
     public ConsoleTab? console_tab { get; set; default = null; }
@@ -33,7 +32,7 @@ public class CollageRunner : Object {
     // ═════════════════════════════════════════════════════════════════════════
 
     public void run (string source_path) {
-        this.source_path = source_path;
+        var runtime = ConversionRuntimeOptions.capture_current ();
 
         runner.set_event_logger (log_line);
         runner.prepare_for_new_execution ();
@@ -41,7 +40,7 @@ public class CollageRunner : Object {
         try {
             new Thread<void>.try ("collage-thread", () => {
                 try {
-                    run_internal ();
+                    run_internal (source_path, runtime);
                 } finally {
                     // ProcessRunner keeps an owned reference to this callback's
                     // target while this runner owns the ProcessRunner, so the
@@ -70,7 +69,9 @@ public class CollageRunner : Object {
     //  INTERNAL — Runs on the collage thread
     // ═════════════════════════════════════════════════════════════════════════
 
-    private void run_internal () {
+    private void run_internal (string source_path, ConversionRuntimeOptions runtime) {
+        var collage_settings = runtime.collage_settings;
+        string format_label = collage_settings.format.get_short_label ();
         if (!FileUtils.test (source_path, FileTest.IS_REGULAR)) {
             report_failed (@"The selected file no longer exists:\n$source_path");
             return;
@@ -80,28 +81,47 @@ public class CollageRunner : Object {
         // cannot even start is indistinguishable from a file with no video in
         // it. Resolve the tools first, otherwise a bad path in Preferences gets
         // reported as a problem with the user's video.
-        string? tool_problem = find_unusable_tool ();
+        string? tool_problem = find_unusable_tool (runtime);
         if (tool_problem != null) {
             report_failed (tool_problem);
             return;
         }
 
+        if (collage_settings.format == CollageFormat.JXL) {
+            report_progress ("Checking JPEG XL encoder…");
+            string? issue = FfmpegRuntimeCapabilities.check_jxl_encoder (
+                runtime.ffmpeg_path, runner.get_cancellable ());
+            if (runner.is_cancelled ()) {
+                report_cancelled ();
+                return;
+            }
+            if (issue != null) {
+                report_failed (issue);
+                return;
+            }
+        }
+
         report_progress ("Reading video timeline…");
 
-        if (!FfprobeUtils.has_video_stream (source_path)) {
+        int video_bit_depth;
+        bool video_has_alpha;
+        bool has_video = FfprobeUtils.probe_video_stream_format (
+            source_path, out video_bit_depth, out video_has_alpha,
+            runner.execute_capture, runtime.ffprobe_path);
+        if (runner.is_cancelled ()) {
+            report_cancelled ();
+            return;
+        }
+        if (!has_video) {
             report_failed (
                 "The selected file has no video stream, so there are no frames "
                 + "to build a collage from."
             );
             return;
         }
-        if (runner.is_cancelled ()) {
-            report_cancelled ();
-            return;
-        }
 
-        string? collage_output_path =
-            ConversionUtils.resolve_collage_output_path (source_path);
+        string? collage_output_path = ConversionUtils.resolve_collage_output_path (
+            source_path, runtime.overwrite_enabled, collage_settings.format);
         if (collage_output_path == null || collage_output_path.length == 0) {
             report_failed (
                 "Could not determine a writable output path next to the source file."
@@ -113,7 +133,7 @@ public class CollageRunner : Object {
         bool single_frame_video = false;
         VideoTimelineProbeResult video_timeline =
             FfprobeUtils.probe_video_timeline (
-                source_path, runner.execute_capture);
+                source_path, runner.execute_capture, runtime.ffprobe_path);
         if (runner.is_cancelled ()) {
             report_cancelled ();
             return;
@@ -143,16 +163,18 @@ public class CollageRunner : Object {
             return;
         }
 
-        report_progress ("Generating 4-4-4 collage thumbnail…");
+        report_progress (@"Generating 4-4-4 $format_label collage thumbnail…");
 
         string[] collage_cmd = ConversionUtils.build_collage_argv (
-            AppSettings.get_default ().ffmpeg_path,
+            runtime.ffmpeg_path,
             source_path,
             collage_output_path,
             duration_seconds,
             video_start_time,
             single_frame_video,
-            AppSettings.get_default ().collage_size
+            collage_settings,
+            video_bit_depth,
+            video_has_alpha
         );
         log_line ("Collage command: "
             + ConversionUtils.format_command_for_display (collage_cmd));
@@ -182,7 +204,7 @@ public class CollageRunner : Object {
                 report_cancelled ();
             } else {
                 report_failed (
-                    "FFmpeg completed but the PNG collage file was not created."
+                    @"FFmpeg completed but the $format_label collage file was not created."
                 );
             }
             return;
@@ -198,15 +220,13 @@ public class CollageRunner : Object {
         );
     }
 
-    private static string? find_unusable_tool () {
-        var settings = AppSettings.get_default ();
-
-        if (resolve_tool (settings.ffprobe_path) == null) {
-            return @"ffprobe could not be found at '$(settings.ffprobe_path)'. "
+    private static string? find_unusable_tool (ConversionRuntimeOptions runtime) {
+        if (resolve_tool (runtime.ffprobe_path) == null) {
+            return @"ffprobe could not be found at '$(runtime.ffprobe_path)'. "
                 + "Check the FFmpeg paths in Preferences.";
         }
-        if (resolve_tool (settings.ffmpeg_path) == null) {
-            return @"FFmpeg could not be found at '$(settings.ffmpeg_path)'. "
+        if (resolve_tool (runtime.ffmpeg_path) == null) {
+            return @"FFmpeg could not be found at '$(runtime.ffmpeg_path)'. "
                 + "Check the FFmpeg paths in Preferences.";
         }
         return null;

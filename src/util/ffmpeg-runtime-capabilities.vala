@@ -65,6 +65,13 @@ public class SvtAv1CrfTwoPassCapability : Object {
 public class FfmpegRuntimeCapabilities : Object {
     private const uint CAPABILITY_PROBE_TIMEOUT_MS = 15000;
 
+    private static Mutex jxl_cache_mutex;
+    private static HashTable<string, bool>? jxl_encoder_cache;
+
+    public const string JXL_ENCODER_MISSING =
+        "The configured FFmpeg does not include the libjxl encoder. "
+        + "Choose an FFmpeg build with libjxl or select another collage format in Preferences.";
+
     private HashTable<string, SvtAv1CrfTwoPassCapability> svt_crf_two_pass_cache =
         new HashTable<string, SvtAv1CrfTwoPassCapability> (str_hash, str_equal);
     private HashTable<string, VmafCapability> vmaf_cache =
@@ -104,6 +111,83 @@ public class FfmpegRuntimeCapabilities : Object {
                                         SvtAv1CrfTwoPassCapability capability) {
         string cache_key = build_binary_cache_key (binary_path);
         svt_crf_two_pass_cache.insert (cache_key, capability.copy ());
+    }
+
+    public static bool encoder_listing_has_libjxl (string listing) {
+        foreach (unowned string line in listing.split ("\n")) {
+            string[] fields = line.strip ().split_set (" \t");
+            if (fields.length < 2 || fields[0].length != 6 || fields[0][0] != 'V')
+                continue;
+
+            for (int i = 1; i < fields.length; i++) {
+                if (fields[i].length > 0) {
+                    if (fields[i] == "libjxl")
+                        return true;
+                    break;
+                }
+            }
+        }
+        return false;
+    }
+
+    public static async string? get_jxl_encoder_issue (string binary_path,
+                                                       Cancellable cancellable) throws IOError {
+        throw_if_cancelled (cancellable);
+        string cache_key = build_binary_cache_key (binary_path);
+        throw_if_cancelled (cancellable);
+
+        bool supported;
+        jxl_cache_mutex.lock ();
+        if (jxl_encoder_cache == null)
+            jxl_encoder_cache = new HashTable<string, bool> (str_hash, str_equal);
+        bool cached = jxl_encoder_cache.lookup_extended (cache_key, null, out supported);
+        jxl_cache_mutex.unlock ();
+        if (cached)
+            return supported ? null : JXL_ENCODER_MISSING;
+
+        try {
+            string listing = yield run_subprocess_capture ({
+                binary_path, "-hide_banner", "-encoders"
+            }, cancellable);
+            supported = encoder_listing_has_libjxl (listing);
+        } catch (IOError.CANCELLED e) {
+            throw e;
+        } catch (Error e) {
+            return "Could not check for libjxl in the configured FFmpeg (%s). "
+                .printf (describe_probe_error (e.message))
+                + "Check the FFmpeg path or select another collage format in Preferences.";
+        }
+
+        // Share authoritative results between Preferences and the runners.
+        jxl_cache_mutex.lock ();
+        jxl_encoder_cache.insert (cache_key, supported);
+        jxl_cache_mutex.unlock ();
+        return supported ? null : JXL_ENCODER_MISSING;
+    }
+
+    /** Run the same asynchronous probe on a private context on a worker thread. */
+    public static string? check_jxl_encoder (string binary_path, Cancellable cancellable) {
+        var context = new MainContext ();
+        context.push_thread_default ();
+        try {
+            var loop = new MainLoop (context, false);
+            string? issue = null;
+            bool finished = false;
+            get_jxl_encoder_issue.begin (binary_path, cancellable, (obj, res) => {
+                try {
+                    issue = get_jxl_encoder_issue.end (res);
+                } catch (IOError e) {
+                    // Cancellation is handled by the caller's ProcessRunner.
+                }
+                finished = true;
+                loop.quit ();
+            });
+            if (!finished)
+                loop.run ();
+            return issue;
+        } finally {
+            context.pop_thread_default ();
+        }
     }
 
     /**
@@ -401,15 +485,15 @@ public class FfmpegRuntimeCapabilities : Object {
         var proc = SubprocessCompat.spawnv (launcher, cmd);
 
         bool timed_out = false;
-        uint timeout_id = 0;
+        var timeout = new TimeoutSource (CAPABILITY_PROBE_TIMEOUT_MS);
         var local_cancel = new Cancellable ();
         ulong parent_id = cancellable.connect (() => { local_cancel.cancel (); });
-        timeout_id = Timeout.add (CAPABILITY_PROBE_TIMEOUT_MS, () => {
+        timeout.set_callback (() => {
             timed_out = true;
             local_cancel.cancel ();
-            timeout_id = 0;
             return Source.REMOVE;
         });
+        timeout.attach (MainContext.get_thread_default ());
 
         string stdout_buf;
         string stderr_buf;
@@ -421,8 +505,9 @@ public class FfmpegRuntimeCapabilities : Object {
             if (!proc.get_successful ()) {
                 string combined_output = build_combined_output (stderr_buf, stdout_buf);
                 if (combined_output.length == 0) {
-                    combined_output = "FFmpeg capability probe exited with status %d"
-                        .printf (proc.get_exit_status ());
+                    combined_output = proc.get_if_exited ()
+                        ? "FFmpeg capability probe exited with status %d".printf (proc.get_exit_status ())
+                        : "FFmpeg capability probe stopped by signal %d".printf (proc.get_term_sig ());
                 }
                 throw new IOError.FAILED (combined_output);
             }
@@ -430,10 +515,7 @@ public class FfmpegRuntimeCapabilities : Object {
         } catch (Error e) {
             // Retire the timeout before waiting so cleanup time cannot change
             // an ordinary failure into a misleading timeout diagnosis.
-            if (timeout_id != 0) {
-                Source.remove (timeout_id);
-                timeout_id = 0;
-            }
+            timeout.destroy ();
             proc.force_exit ();
             try {
                 // Cleanup must not use the cancelled token. Returning before
@@ -447,8 +529,7 @@ public class FfmpegRuntimeCapabilities : Object {
             throw_if_cancelled (cancellable);
             throw e;
         } finally {
-            if (timeout_id != 0)
-                Source.remove (timeout_id);
+            timeout.destroy ();
             cancellable.disconnect (parent_id);
         }
     }

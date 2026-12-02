@@ -19,7 +19,11 @@ public class ConversionRuntimeOptions : Object {
     public string ffmpeg_path = "ffmpeg";
     public string ffprobe_path = "ffprobe";
     public bool generate_collage_thumbnail = false;
-    public CollageSize collage_size = CollageSize.FHD_1080;
+    public CollageOutputSettings collage_settings = new CollageOutputSettings ();
+    public CollageSize collage_size {
+        get { return collage_settings.size; }
+        set { collage_settings.size = value; }
+    }
     public bool overwrite_enabled = false;
 
     public static ConversionRuntimeOptions capture_current () {
@@ -28,7 +32,7 @@ public class ConversionRuntimeOptions : Object {
         options.ffmpeg_path = settings.ffmpeg_path;
         options.ffprobe_path = settings.ffprobe_path;
         options.generate_collage_thumbnail = settings.generate_collage_thumbnail;
-        options.collage_size = settings.collage_size;
+        options.collage_settings = settings.snapshot_collage_settings ();
         options.overwrite_enabled = settings.overwrite_enabled;
         return options;
     }
@@ -38,7 +42,7 @@ public class ConversionRuntimeOptions : Object {
         options.ffmpeg_path = ffmpeg_path;
         options.ffprobe_path = ffprobe_path;
         options.generate_collage_thumbnail = generate_collage_thumbnail;
-        options.collage_size = collage_size;
+        options.collage_settings = collage_settings.copy ();
         options.overwrite_enabled = overwrite_enabled;
         return options;
     }

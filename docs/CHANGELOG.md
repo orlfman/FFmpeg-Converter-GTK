@@ -25,6 +25,63 @@ Dependencies / blockers / next action:
 
 ## History
 
+### TASK-20261201-publish-collage-formats — Publish the collage format implementation and audit
+
+- **Agent and baseline.** Codex (GPT-6), 2026-12-01 23:44 America/Phoenix
+  (UTC−07:00), primary worktree on `main` at `2c77fd1`.
+- **Commit.** This commit contains the PNG, JPEG and JPEG XL implementation,
+  regression tests, plan updates, and Gemini's independent audit.
+- **Verification.** The focused comma-decimal rerun passed with the temporary
+  German locale from the implementation run. See
+  [the locale recheck](AUDIT.md#aud-20261201-publish-collage-formats--recheck-the-comma-decimal-locale).
+
+### TASK-20261201-collage-formats-review — Independent audit of collage image format implementation
+
+- **Agent and baseline.** Gemini (Gemini 4 Neon), 2026-12-01 America/Phoenix
+  (UTC−07:00), primary worktree on `main` at `2c77fd1` plus Codex's uncommitted
+  `TASK-20261201-collage-formats`. Review only; no application source or test
+  edits.
+- **Result.** No code defects found. Confirmed all finalized plan requirements
+  across `constants.vala`, `conversion-utils.vala`,
+  `ffmpeg-runtime-capabilities.vala`, `ffprobe-utils.vala`, `app-settings.vala`,
+  `converter.vala`, `bulk-conversion.vala`, all four runners, `SettingsDialog`,
+  `CollageWindow`, and `README.md`. Noted one reporting/verification limit:
+  `/collage/formats/jxl-comma-locale` skips on this host because `de_DE.UTF-8`
+  is not installed (locale independence confirmed by source inspection). See
+  [AUD-20261201-collage-formats-review](AUDIT.md#aud-20261201-collage-formats-review--independent-audit-of-collage-image-format-and-quality-implementation).
+- **Checks.** Development build up to date; `git diff --check` clean; with
+  isolated XDG/tmp dirs and `GTK_A11Y=none`, `combine-window-state-test -r
+  /collage -r /app-settings/collage` passed 21/22 with 1 expected locale skip,
+  the 3 `/bulk-conversion/widgets/*collage*` / `keeps-video-without-jxl` cases
+  passed 3/3, and Meson suites `ffprobe-utils`, `bulk-conversion`, and
+  `combine-window-state` passed 3/3.
+- **Status.** Audit complete; only `docs/AUDIT.md` and `docs/CHANGELOG.md`
+  updated by this reviewer, uncommitted.
+
+### TASK-20261201-collage-formats — Implement PNG, JPEG and JPEG XL collage settings
+
+- **Agent and baseline.** Codex (GPT-6), 2026-12-01 23:36 America/Phoenix
+  (UTC−07:00), primary worktree on `main` at `2c77fd1`. Uncommitted.
+- **Changes.** Added format and quality controls in Preferences → General →
+  Generated Outputs, including an asynchronous warning for FFmpeg builds
+  without `libjxl`. Settings persist with PNG defaults and are captured for
+  each single-file conversion, folder batch, trim export and standalone
+  collage. The standalone window refreshes its quality summary and filename
+  preview. Optional sidecar failures preserve the completed video.
+- **Implementation details.** Sidecars share the existing hyphen-number
+  collision suffix. PNG and JPEG XL request 16-bit RGB or RGBA when FFprobe
+  reports a high-bit-depth video source. See
+  [the plan](collage-image-format-plan.md) and
+  [COLLAGE-F1](AUDIT.md#aud-20261201-collage-formats--verify-collage-encoders-and-integration).
+- **Verification.** The development build passed with the three existing Vala
+  warnings. All 22 focused collage/settings checks passed on the desktop
+  display, including real PNG, JPEG and JPEG XL encodes, widget changes and a
+  comma-decimal locale. All three new folder publication cases passed.
+  The full Meson run passed 30 of 31 suites and reproduced the known
+  `mpv-backend-state` failure. `git diff --check` passed.
+- **Status.** Implementation complete in the worktree. Interactive visual
+  review and a full 8K render were outside this verification run.
+
 ### TASK-20261201-publish-local-work — Commit pending application and documentation changes
 
 - **Agent and baseline.** Codex (GPT-6), 2026-12-01 America/Phoenix

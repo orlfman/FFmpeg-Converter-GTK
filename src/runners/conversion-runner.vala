@@ -42,6 +42,7 @@ public class ConversionRunner {
         bool collage_attempted = false;
         bool collage_cancelled = false;
         string? collage_path = null;
+        string? collage_issue = null;
         OperationOutputResult? output_result = null;
 
         try {
@@ -136,7 +137,8 @@ public class ConversionRunner {
                     collage_path = maybe_generate_collage_thumbnail (
                         safe_output,
                         out collage_attempted,
-                        out collage_cancelled
+                        out collage_cancelled,
+                        out collage_issue
                     );
                     if (collage_cancelled) {
                         converter.consume_optional_cancellation_if_active (process_runner);
@@ -148,6 +150,7 @@ public class ConversionRunner {
 
             output_result = build_success_output_result (safe_output, collage_path);
 
+            string format_label = runtime_options.collage_settings.format.get_short_label ();
             if (collage_path != null) {
                 converter.update_status_if_active (
                     process_runner,
@@ -157,13 +160,14 @@ public class ConversionRunner {
             } else if (collage_cancelled) {
                 converter.update_status_if_active (
                     process_runner,
-                    @"Conversion completed successfully!\n\nSaved to:\n$safe_output\n\nCollage PNG generation was cancelled.",
+                    @"Conversion completed successfully!\n\nSaved to:\n$safe_output\n\nCollage $format_label generation was cancelled.",
                     StatusIcon.NOTICE_ICON, StatusIcon.NOTICE_CSS
                 );
             } else if (collage_attempted) {
+                string detail = collage_issue ?? "Check the console for details.";
                 converter.update_status_if_active (
                     process_runner,
-                    @"Conversion completed successfully!\n\nSaved to:\n$safe_output\n\nCollage PNG was not generated. Check the console for details.",
+                    @"Conversion completed successfully!\n\nSaved to:\n$safe_output\n\nCollage $format_label was not generated. $detail",
                     StatusIcon.NOTICE_ICON, StatusIcon.NOTICE_CSS
                 );
             } else {
@@ -263,7 +267,9 @@ public class ConversionRunner {
 
     private string? maybe_generate_collage_thumbnail (string output_path,
                                                       out bool collage_attempted,
-                                                      out bool collage_cancelled) {
+                                                      out bool collage_cancelled,
+                                                      out string? collage_issue) {
+        collage_issue = null;
         collage_attempted = false;
         collage_cancelled = false;
 
@@ -271,8 +277,11 @@ public class ConversionRunner {
             collage_cancelled = true;
             return null;
         }
-        bool has_video = FfprobeUtils.has_video_stream (
-            output_path, process_runner.execute_capture, runtime_options.ffprobe_path);
+        int video_bit_depth;
+        bool video_has_alpha;
+        bool has_video = FfprobeUtils.probe_video_stream_format (
+            output_path, out video_bit_depth, out video_has_alpha,
+            process_runner.execute_capture, runtime_options.ffprobe_path);
         if (converter.is_cancelled (process_runner)) {
             collage_cancelled = true;
             return null;
@@ -286,6 +295,20 @@ public class ConversionRunner {
         }
 
         collage_attempted = true;
+        CollageFormat format = runtime_options.collage_settings.format;
+        if (format == CollageFormat.JXL) {
+            collage_issue = FfmpegRuntimeCapabilities.check_jxl_encoder (
+                runtime_options.ffmpeg_path, process_runner.get_cancellable ());
+            if (converter.is_cancelled (process_runner)) {
+                collage_cancelled = true;
+                return null;
+            }
+            if (collage_issue != null) {
+                converter.log_console_if_active (process_runner, "[Collage] " + collage_issue);
+                return null;
+            }
+        }
+        string format_label = format.get_short_label ();
         string? collage_output_path = resolve_collage_output_path (output_path);
         if (collage_output_path == null || collage_output_path.length == 0) {
             converter.log_console_if_active (
@@ -351,7 +374,7 @@ public class ConversionRunner {
         converter.set_phase_if_active (process_runner, ConversionPhase.COLLAGE);
         converter.update_status_if_active (
             process_runner,
-            "Generating 4-4-4 collage thumbnail...",
+            @"Generating 4-4-4 $format_label collage thumbnail...",
             StatusIcon.PROGRESS_ICON,
             StatusIcon.PROGRESS_CSS
         );
@@ -363,7 +386,9 @@ public class ConversionRunner {
             duration_seconds,
             video_start_time,
             single_frame_video,
-            runtime_options.collage_size
+            runtime_options.collage_settings,
+            video_bit_depth,
+            video_has_alpha
         );
         string display_cmd = ConversionUtils.format_command_for_display (collage_cmd);
         converter.log_console_if_active (process_runner, "Collage command: " + display_cmd);
@@ -384,7 +409,7 @@ public class ConversionRunner {
             } else {
                 converter.log_console_if_active (
                     process_runner,
-                    "[Collage] FFmpeg failed while generating the PNG collage thumbnail."
+                    @"[Collage] FFmpeg failed while generating the $format_label collage thumbnail."
                 );
             }
             return null;
@@ -393,7 +418,7 @@ public class ConversionRunner {
         if (!FileUtils.test (final_collage_path, FileTest.EXISTS)) {
             converter.log_console_if_active (
                 process_runner,
-                "[Collage] FFmpeg completed but the PNG collage file was not created."
+                @"[Collage] FFmpeg completed but the $format_label collage file was not created."
             );
             return null;
         }
@@ -407,7 +432,7 @@ public class ConversionRunner {
 
     private string? resolve_collage_output_path (string output_path) {
         return ConversionUtils.resolve_collage_output_path (
-            output_path, runtime_options.overwrite_enabled);
+            output_path, runtime_options.overwrite_enabled, runtime_options.collage_settings.format);
     }
 
     private bool validate_svt_av1_constant_quality_two_pass_compatibility (bool two_pass) {
@@ -931,7 +956,7 @@ public class ConversionRunner {
     }
 
     internal string build_collage_output_path_for_test (string output_path) {
-        return ConversionUtils.build_collage_output_path (output_path);
+        return ConversionUtils.build_collage_output_path (output_path, runtime_options.collage_settings.format);
     }
 
     internal string[] build_collage_argv_for_test (string output_path,
@@ -939,8 +964,10 @@ public class ConversionRunner {
                                                    double duration_seconds,
                                                    double video_start_time = 0.0,
                                                    bool single_frame_video = false,
-                                                   CollageSize collage_size
-                                                       = CollageSize.FHD_1080) {
+                                                   CollageSize? collage_size = null) {
+        var collage_settings = runtime_options.collage_settings.copy ();
+        if (collage_size != null)
+            collage_settings.size = collage_size;
         return ConversionUtils.build_collage_argv (
             runtime_options.ffmpeg_path,
             output_path,
@@ -948,7 +975,7 @@ public class ConversionRunner {
             duration_seconds,
             video_start_time,
             single_frame_video,
-            collage_size
+            collage_settings
         );
     }
 #endif

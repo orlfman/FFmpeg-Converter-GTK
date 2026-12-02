@@ -28,6 +28,7 @@ public class ProcessRunner : Object {
     private Subprocess? current_process = null;
     private Pid current_pid = 0;
     private bool cancelled = false;
+    private Cancellable cancellation = new Cancellable ();
     private CancelOutcome cancel_outcome = CancelOutcome.NONE;
     private uint64 current_execution_id = 0;
     private uint64 escalation_execution_id = 0;
@@ -268,10 +269,12 @@ public class ProcessRunner : Object {
         Pid pid_to_cancel = 0;
         uint64 execution_id = 0;
         bool should_request_cancel = false;
+        Cancellable token;
 
         state_mutex.lock ();
         try {
             cancelled = true;
+            token = cancellation;
             process_to_cancel = current_process;
             pid_to_cancel = current_pid;
             execution_id = current_execution_id;
@@ -285,6 +288,7 @@ public class ProcessRunner : Object {
             state_mutex.unlock ();
         }
 
+        token.cancel ();
         if (!should_request_cancel || process_to_cancel == null) return;
 
         request_cancel (execution_id, process_to_cancel, pid_to_cancel);
@@ -306,6 +310,16 @@ public class ProcessRunner : Object {
         return is_cancelled;
     }
 
+    /** Cancellation token for asynchronous helpers within the current run. */
+    public Cancellable get_cancellable () {
+        state_mutex.lock ();
+        try {
+            return cancellation;
+        } finally {
+            state_mutex.unlock ();
+        }
+    }
+
     /**
      * Prepare this runner for a new FFmpeg execution.
      * If a previous process is still tracked, force it down so the runner
@@ -318,6 +332,7 @@ public class ProcessRunner : Object {
         state_mutex.lock ();
         try {
             cancelled = false;
+            cancellation = new Cancellable ();
             cancel_outcome = CancelOutcome.NONE;
             if (current_process != null) {
                 stale_process = current_process;

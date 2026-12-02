@@ -1041,24 +1041,26 @@ namespace ConversionUtils {
     }
 
     // ═════════════════════════════════════════════════════════════════════════
-    //  COLLAGE THUMBNAIL — shared helpers used by ConversionRunner and
-    //  TrimRunner. Builds the "<name>-collage.png" sidecar path and the
+    //  COLLAGE THUMBNAIL — shared helpers used by the conversion, trim and
+    //  standalone runners. Builds the collage sidecar path and the
     //  ffmpeg argv that produces a 4-4-4 (4×3) collage from twelve evenly
     //  spaced frames.
     // ═════════════════════════════════════════════════════════════════════════
 
-    public string build_collage_output_path (string output_path) {
+    public string build_collage_output_path (string output_path,
+                                             CollageFormat format = CollageFormat.PNG) {
         string basename = Path.get_basename (output_path);
         int dot_pos = basename.last_index_of_char ('.');
         string stem = (dot_pos > 0) ? basename.substring (0, dot_pos) : basename;
         return sanitize_filename (
-            Path.build_filename (Path.get_dirname (output_path), @"$stem-collage.png")
+            Path.build_filename (Path.get_dirname (output_path), @"$stem-collage.$(format.extension ())")
         );
     }
 
     public string? resolve_collage_output_path (string output_path,
-                                               bool? overwrite_enabled = null) {
-        string collage_path = build_collage_output_path (output_path);
+                                               bool? overwrite_enabled = null,
+                                               CollageFormat format = CollageFormat.PNG) {
+        string collage_path = build_collage_output_path (output_path, format);
         if ((overwrite_enabled ?? AppSettings.get_default ().overwrite_enabled)
             || !FileUtils.test (collage_path, FileTest.EXISTS)) {
             return collage_path;
@@ -1069,8 +1071,9 @@ namespace ConversionUtils {
     public string? resolve_collage_output_path_with_reserved (
             string output_path,
             HashTable<string, bool>? reserved_paths,
-            bool? overwrite_enabled = null) {
-        string collage_path = build_collage_output_path (output_path);
+            bool? overwrite_enabled = null,
+            CollageFormat format = CollageFormat.PNG) {
+        string collage_path = build_collage_output_path (output_path, format);
         bool collides = FileUtils.test (collage_path, FileTest.EXISTS)
             || (reserved_paths != null && reserved_paths.contains (collage_path));
         if ((overwrite_enabled ?? AppSettings.get_default ().overwrite_enabled) || !collides) {
@@ -1092,7 +1095,10 @@ namespace ConversionUtils {
                                         double duration_seconds,
                                         double video_start_time = 0.0,
                                         bool single_frame_video = false,
-                                        CollageSize collage_size = CollageSize.FHD_1080) {
+                                        CollageOutputSettings? collage_settings = null,
+                                        int video_bit_depth = 0,
+                                        bool video_has_alpha = false) {
+        var settings = collage_settings ?? new CollageOutputSettings ();
         string[] cmd = { ffmpeg_path, "-y" };
 
         foreach (double fraction in get_collage_capture_fractions ()) {
@@ -1110,9 +1116,42 @@ namespace ConversionUtils {
         }
 
         cmd += "-filter_complex";
-        cmd += build_collage_filter_complex (collage_size);
+        cmd += build_collage_filter_complex (settings.size);
         cmd += "-map";
         cmd += "[outv]";
+        cmd += "-c:v";
+        switch (settings.format) {
+            case CollageFormat.JPEG:
+                cmd += "mjpeg";
+                cmd += "-pix_fmt";
+                cmd += settings.jpeg_subsampling.pixel_format ();
+                cmd += "-color_range";
+                cmd += "pc";
+                cmd += "-q:v";
+                cmd += settings.jpeg_quality.to_string ();
+                break;
+            case CollageFormat.JXL:
+                cmd += "libjxl";
+                cmd += "-distance";
+                cmd += settings.jxl_lossless
+                    ? "0"
+                    : format_ffmpeg_double (settings.jxl_distance, "%.2f");
+                cmd += "-effort";
+                cmd += settings.jxl_effort.to_string ();
+                break;
+            default:
+                cmd += "png";
+                cmd += "-compression_level";
+                cmd += settings.png_compression_level.to_string ();
+                break;
+        }
+        // PNG can negotiate RGB24 even with a high-bit-depth input. Select
+        // the encoder's 16-bit RGB format when the source needs it.
+        if (video_bit_depth > 8 && settings.format != CollageFormat.JPEG) {
+            cmd += "-pix_fmt";
+            string rgb = video_has_alpha ? "rgba64" : "rgb48";
+            cmd += rgb + (settings.format == CollageFormat.JXL ? "le" : "be");
+        }
         cmd += "-frames:v";
         cmd += "1";
         // Without -update the image2 muxer treats the path as a sequence

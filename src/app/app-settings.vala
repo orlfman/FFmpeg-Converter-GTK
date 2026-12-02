@@ -22,8 +22,15 @@ using GLib;
     //    output_custom_name = my_video           (default: "" → used when mode=custom)
     //    overwrite_enabled = false               (default: false → prompt before overwriting)
     //    generate_collage_thumbnail = false      (default: false → no automatic
-    //                                            4-4-4 PNG collage sidecar)
+    //                                            4-4-4 collage sidecar)
     //    collage_size = 1080p                    (720p|1080p|2k|4k|8k)
+    //    collage_format = png                    (png|jpeg|jxl)
+    //    collage_png_compression = 6             (0–9)
+    //    collage_jpeg_quality = 2                (2–31)
+    //    collage_jpeg_subsampling = 420           (420|422|444)
+    //    collage_jxl_lossless = false
+    //    collage_jxl_effort = 7                   (1–9)
+    //    collage_jxl_distance = 1.0               (0.5–15.0)
     //                                           (default: 1080p → 1920x810, the
     //                                            fixed size this shipped with)
     //    play_with_ffplay = false                (default: false → use desktop
@@ -96,7 +103,7 @@ public class AppSettings : Object {
     private string _output_custom_name = "";
     private bool   _overwrite_enabled = false;
     private bool   _generate_collage_thumbnail = false;
-    private CollageSize _collage_size = CollageSize.FHD_1080;
+    private CollageOutputSettings _collage_settings = new CollageOutputSettings ();
     // Off by default: the XDG handler is whatever the user already chose for
     // video, so overriding it silently would be presumptuous. ffplay is the
     // opt-in for people who want the raw decode rather than their player's.
@@ -401,30 +408,59 @@ public class AppSettings : Object {
         }
     }
 
-    /**
-     * How large the collage sidecar is rendered.
-     *
-     * Applies to the automatic sidecar above and to the standalone Generate
-     * Collage window alike — one collage, one size, wherever it is asked for.
-     */
     public CollageSize collage_size {
         get {
-            CollageSize collage_size;
             mutex.lock ();
             try {
-                collage_size = _collage_size;
+                return _collage_settings.size;
             } finally {
                 mutex.unlock ();
             }
-            return collage_size;
         }
         set {
             mutex.lock ();
             try {
-                _collage_size = value;
+                _collage_settings.size = value;
             } finally {
                 mutex.unlock ();
             }
+        }
+    }
+
+    public CollageFormat collage_format {
+        get {
+            mutex.lock ();
+            try {
+                return _collage_settings.format;
+            } finally {
+                mutex.unlock ();
+            }
+        }
+        set {
+            mutex.lock ();
+            try {
+                _collage_settings.format = value;
+            } finally {
+                mutex.unlock ();
+            }
+        }
+    }
+
+    public CollageOutputSettings snapshot_collage_settings () {
+        mutex.lock ();
+        try {
+            return _collage_settings.copy ();
+        } finally {
+            mutex.unlock ();
+        }
+    }
+
+    public void set_collage_settings (CollageOutputSettings settings) {
+        mutex.lock ();
+        try {
+            _collage_settings = settings.copy ();
+        } finally {
+            mutex.unlock ();
         }
     }
 
@@ -872,8 +908,23 @@ public class AppSettings : Object {
         bool overwrite_enabled = read_bool (kf, GROUP_GENERAL, "overwrite_enabled", false);
         bool generate_collage_thumbnail = read_bool (
             kf, GROUP_GENERAL, "generate_collage_thumbnail", false);
-        CollageSize collage_size = CollageSize.from_string (
-            read_string (kf, GROUP_GENERAL, "collage_size", "1080p"));
+        var collage_settings = new CollageOutputSettings () {
+            size = CollageSize.from_string (
+                read_string (kf, GROUP_GENERAL, "collage_size", "1080p")),
+            format = CollageFormat.from_string (
+                read_string (kf, GROUP_GENERAL, "collage_format", "png")),
+            png_compression_level = read_int (kf, GROUP_GENERAL, "collage_png_compression", 6),
+            jpeg_quality = read_int (kf, GROUP_GENERAL, "collage_jpeg_quality", 2),
+            jpeg_subsampling = CollageJpegSubsampling.from_string (
+                read_string (kf, GROUP_GENERAL, "collage_jpeg_subsampling", "420")),
+            jxl_lossless = read_bool (kf, GROUP_GENERAL, "collage_jxl_lossless", false),
+            jxl_effort = read_int (kf, GROUP_GENERAL, "collage_jxl_effort", 7)
+        };
+        try {
+            collage_settings.jxl_distance = kf.get_double (GROUP_GENERAL, "collage_jxl_distance");
+        } catch (KeyFileError e) {
+            // Keep the default for missing or invalid values.
+        }
         bool verify_unknown_audio_copy_preflight = read_bool (
             kf, GROUP_GENERAL, "verify_unknown_audio_copy_preflight", true);
         bool show_bit_depth_warning_dialog = read_bool (
@@ -925,7 +976,7 @@ public class AppSettings : Object {
             _output_custom_name = output_custom_name;
             _overwrite_enabled = overwrite_enabled;
             _generate_collage_thumbnail = generate_collage_thumbnail;
-            _collage_size = collage_size;
+            _collage_settings = collage_settings;
             _play_with_ffplay = play_with_ffplay;
             _hwdec_mode = hwdec_mode;
             _preview_quality = preview_quality;
@@ -972,7 +1023,7 @@ public class AppSettings : Object {
         string output_custom_name;
         bool overwrite_enabled;
         bool generate_collage_thumbnail;
-        CollageSize collage_size;
+        CollageOutputSettings collage_settings;
         bool play_with_ffplay;
         HwdecMode hwdec_mode;
         PreviewQuality preview_quality;
@@ -998,7 +1049,7 @@ public class AppSettings : Object {
             output_custom_name = _output_custom_name;
             overwrite_enabled = _overwrite_enabled;
             generate_collage_thumbnail = _generate_collage_thumbnail;
-            collage_size = _collage_size;
+            collage_settings = _collage_settings.copy ();
             play_with_ffplay = _play_with_ffplay;
             hwdec_mode = _hwdec_mode;
             preview_quality = _preview_quality;
@@ -1031,7 +1082,14 @@ public class AppSettings : Object {
             "generate_collage_thumbnail",
             generate_collage_thumbnail
         );
-        kf.set_string (GROUP_GENERAL, "collage_size", collage_size.to_string ());
+        kf.set_string (GROUP_GENERAL, "collage_size", collage_settings.size.to_string ());
+        kf.set_string (GROUP_GENERAL, "collage_format", collage_settings.format.to_string ());
+        kf.set_integer (GROUP_GENERAL, "collage_png_compression", collage_settings.png_compression_level);
+        kf.set_integer (GROUP_GENERAL, "collage_jpeg_quality", collage_settings.jpeg_quality);
+        kf.set_string (GROUP_GENERAL, "collage_jpeg_subsampling", collage_settings.jpeg_subsampling.to_string ());
+        kf.set_boolean (GROUP_GENERAL, "collage_jxl_lossless", collage_settings.jxl_lossless);
+        kf.set_integer (GROUP_GENERAL, "collage_jxl_effort", collage_settings.jxl_effort);
+        kf.set_double (GROUP_GENERAL, "collage_jxl_distance", collage_settings.jxl_distance);
         kf.set_boolean (
             GROUP_GENERAL,
             "verify_unknown_audio_copy_preflight",
@@ -1094,7 +1152,7 @@ public class AppSettings : Object {
             _output_custom_name = "";
             _overwrite_enabled  = false;
             _generate_collage_thumbnail = false;
-            _collage_size = CollageSize.FHD_1080;
+            _collage_settings = new CollageOutputSettings ();
             _play_with_ffplay = false;
             _hwdec_mode = HwdecMode.AUTOMATIC;
             _preview_quality = PreviewQuality.FAST;

@@ -313,7 +313,9 @@ namespace FfprobeUtils {
     internal int infer_bit_depth_from_pix_fmt (string pix_fmt) {
         string pix = pix_fmt.down ().strip ();
 
-        if (pix.contains ("p16") || pix.contains ("16le") || pix.contains ("16be"))
+        if (pix.contains ("p16") || pix.contains ("16le") || pix.contains ("16be")
+            || pix.has_prefix ("rgb48") || pix.has_prefix ("bgr48")
+            || pix.has_prefix ("rgba64") || pix.has_prefix ("bgra64"))
             return 16;
         if (pix.contains ("p14") || pix.contains ("14le") || pix.contains ("14be"))
             return 14;
@@ -327,7 +329,11 @@ namespace FfprobeUtils {
         return 8;
     }
 
-    private int parse_video_bit_depth_output (string stdout_text) {
+    private int parse_video_bit_depth_output (string stdout_text,
+                                              out bool has_video,
+                                              out bool has_alpha) {
+        has_video = false;
+        has_alpha = false;
         if (stdout_text == null || stdout_text.strip ().length == 0)
             return 0;
 
@@ -351,6 +357,11 @@ namespace FfprobeUtils {
             if (stream == null)
                 return 0;
 
+            has_video = true;
+            string pix_fmt = stream.get_string_member_with_default ("pix_fmt", "") ?? "";
+            has_alpha = pix_fmt.has_prefix ("yuva") || pix_fmt.has_prefix ("gbrap")
+                || pix_fmt.has_prefix ("rgba") || pix_fmt.has_prefix ("bgra")
+                || pix_fmt.has_prefix ("ya") || pix_fmt.has_prefix ("ayuv");
             string bits_raw = stream.get_string_member_with_default ("bits_per_raw_sample", "");
             if (bits_raw != null && bits_raw.strip ().length > 0) {
                 int bits = 0;
@@ -358,8 +369,7 @@ namespace FfprobeUtils {
                     return bits;
             }
 
-            string pix_fmt = stream.get_string_member_with_default ("pix_fmt", "");
-            if (pix_fmt != null && pix_fmt.strip ().length > 0)
+            if (pix_fmt.length > 0)
                 return infer_bit_depth_from_pix_fmt (pix_fmt);
         } catch (Error e) {
             debug ("FfprobeUtils: failed to parse bit-depth probe output: %s | stdout=%s",
@@ -868,7 +878,37 @@ namespace FfprobeUtils {
     public async int probe_video_bit_depth_async (string input_file,
                                                   Cancellable? cancellable = null,
                                                   string? ffprobe_path = null) {
-        string[] cmd = {
+        string[] cmd = build_video_bit_depth_argv (input_file, ffprobe_path);
+        string stdout_text;
+        string stderr_text;
+
+        if (!(yield run_ffprobe_async (cmd, cancellable, out stdout_text, out stderr_text)))
+            return 0;
+
+        return parse_video_bit_depth_output (stdout_text, null, null);
+    }
+
+    /** Check for a video stream and read its bit depth and alpha channel. */
+    public bool probe_video_stream_format (string input_file,
+                                           out int bit_depth,
+                                           out bool has_alpha,
+                                           FfprobeCaptureRunner capture_runner,
+                                           string ffprobe_path) {
+        string[] cmd = build_video_bit_depth_argv (input_file, ffprobe_path);
+        string stdout_text;
+        string stderr_text;
+        bit_depth = 0;
+        has_alpha = false;
+        if (!run_ffprobe_controlled (cmd, capture_runner, out stdout_text, out stderr_text))
+            return false;
+
+        bool has_video;
+        bit_depth = parse_video_bit_depth_output (stdout_text, out has_video, out has_alpha);
+        return has_video;
+    }
+
+    private string[] build_video_bit_depth_argv (string input_file, string? ffprobe_path) {
+        return {
             ffprobe_path ?? AppSettings.get_default ().ffprobe_path,
             "-v", "quiet",
             "-print_format", "json",
@@ -876,13 +916,6 @@ namespace FfprobeUtils {
             "-show_entries", "stream=bits_per_raw_sample,pix_fmt",
             input_file
         };
-        string stdout_text;
-        string stderr_text;
-
-        if (!(yield run_ffprobe_async (cmd, cancellable, out stdout_text, out stderr_text)))
-            return 0;
-
-        return parse_video_bit_depth_output (stdout_text);
     }
 
     /**

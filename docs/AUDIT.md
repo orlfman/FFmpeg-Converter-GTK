@@ -58,6 +58,100 @@ fixed, verified, deferred or reopened; retain the history below.
 
 ## Audit history
 
+### AUD-20261201-publish-collage-formats — Recheck the comma-decimal locale
+
+- **Task and baseline.** `TASK-20261201-publish-collage-formats`, Codex (GPT-6),
+  2026-12-01 23:44 America/Phoenix (UTC−07:00), `main` at `2c77fd1` plus the
+  collage implementation and Gemini's independent review.
+- **Result.** The review's default-environment locale skip and the earlier
+  22/22 pass used different environments. The implementation run generated
+  `de_DE.UTF-8` in a temporary directory with `localedef` and set `LOCPATH`
+  for the test process. Its captured log shows the comma-decimal check
+  passed. A focused rerun with the same temporary locale also passed.
+  Gemini's finding of no implementation defects stands.
+
+### AUD-20261201-collage-formats-review — Independent audit of collage image format and quality implementation
+
+- **Task and baseline.** `TASK-20261201-collage-formats-review`, Gemini (Gemini
+  4 Neon), 2026-12-01 America/Phoenix (UTC−07:00), primary worktree on `main` at
+  `2c77fd1` plus Codex's uncommitted `TASK-20261201-collage-formats` changes.
+  Review only; implementation and tests preserved untouched.
+- **Scope.** Audited every modified file against
+  [collage-image-format-plan.md](collage-image-format-plan.md): `constants.vala`,
+  `conversion-utils.vala`, `ffmpeg-runtime-capabilities.vala`,
+  `ffprobe-utils.vala`, `app-settings.vala`, `converter.vala`,
+  `bulk-conversion.vala`, `process-runner.vala`, `collage-runner.vala`,
+  `conversion-runner.vala`, `trim-runner.vala`, `collage-window.vala`,
+  `settings-dialog.vala`, `README.md`, and `tests/combine-window-state-test.vala`.
+- **Result.** No implementation defects found. All agreed plan requirements are
+  implemented cleanly:
+  - `CollageFormat` (`PNG`, `JPEG`, `JXL`), `CollageJpegSubsampling`
+    (`4:2:0`, `4:2:2`, `4:4:4`), `CollageJxlSpeed` (all 9 `libjxl` effort levels
+    `1–9`), and `CollageOutputSettings` clamping (`0–9`, `2–31`, `1–9`,
+    `0.5–15.0` in `0.5` steps) match the finalized plan.
+  - Runtime `libjxl` detection parses `ffmpeg -encoders` strictly for video
+    encoder `libjxl` (not `libjxl_anim`), caches by binary path/size/mtime
+    without caching transient spawn errors, and runs safely on a worker
+    `MainContext` with cancellable timeout attachment.
+  - `SettingsDialog` hides all collage option rows when automatic collage
+    generation is off, shows only the selected format's controls when on,
+    disables JXL Distance when Lossless is on, escapes subtitles with
+    `set_use_markup (false)`, and cancels debounced/in-flight `libjxl` probes on
+    `closed` and `dispose`.
+  - All four collage paths (`ConversionRunner`, `BulkConversionController`,
+    `TrimRunner`, `CollageRunner`) snapshot `ConversionRuntimeOptions` up front,
+    preserve completed videos on optional sidecar failure, and publish bulk
+    sidecar artifacts with the matching extension. High-bit-depth and alpha
+    preservation (`COLLAGE-F1`) is cleanly wired through FFprobe and argv
+    construction.
+- **Reporting / verification note (Low, no code defect).**
+  `/collage/formats/jxl-comma-locale` skipped on this machine (`# SKIP
+  de_DE.UTF-8 is required to exercise a comma decimal locale`) because no
+  `de_DE.UTF-8` locale is installed; `AUD-20261201-collage-formats` and
+  `TASK-20261201-collage-formats` reported 22/22 passed including a
+  comma-decimal locale without noting that skip. Source inspection confirms both
+  `ConversionUtils.format_ffmpeg_double()` and `GLib.KeyFile.set_double()` are
+  locale-independent.
+- **Independent checks.**
+  - `meson compile -C builddir-dev`: up to date, exit 0.
+  - `git diff --check`: clean.
+  - Isolated `XDG_CONFIG_HOME` / `XDG_CACHE_HOME` / `TMPDIR` with `GTK_A11Y=none`
+    on desktop display:
+    - `combine-window-state-test -r /collage -r /app-settings/collage`: 21 ran
+      and passed, 1 skipped (`/collage/formats/jxl-comma-locale`).
+    - `combine-window-state-test` bulk collage cases
+      (`/bulk-conversion/widgets/publishes-jpeg-collage`,
+      `publishes-jxl-collage`, `keeps-video-without-jxl`): 3/3 passed.
+    - Meson suites `ffprobe-utils`, `bulk-conversion`, and
+      `combine-window-state`: 3/3 OK.
+- **Limits.** No full 31-suite repeat, no interactive visual inspection in the
+  running window, no full 8K render, and comma-locale execution remains skipped
+  without `de_DE.UTF-8` installed.
+
+### AUD-20261201-collage-formats — Verify collage encoders and integration
+
+- **Task and baseline.** `TASK-20261201-collage-formats`, Codex (GPT-6),
+  2026-12-01 23:36 America/Phoenix (UTC−07:00), primary worktree on
+  `main` at `2c77fd1` plus the collage implementation.
+- **COLLAGE-F1 (Medium, verified, owner Codex).** FFmpeg n9.1 encoded the
+  unpinned collage PNG as RGB24 from a synthetic `yuv420p10le` video.
+  The shared collage argv now takes FFprobe's depth and alpha observations
+  from the runners and requests the encoder's 16-bit RGB or RGBA format
+  for high-bit-depth input. FFprobe verified RGB48 PNG and JPEG XL from
+  10-bit video and RGBA64 PNG from a high-bit-depth video with alpha.
+- **Checks.** The display-backed collage and settings regressions passed
+  22/22, including persistence, clamping, format-specific widgets, the
+  missing-encoder warning and its reset on binary change, standalone
+  snapshotting, trim sidecars and comma-locale formatting. The real FFmpeg
+  tests verified PNG compression, JPEG quantizer and all three subsampling
+  modes, plus JPEG XL lossless and two lossy distances. Folder conversion
+  published real JPEG and JPEG XL sidecars and preserved the finished video
+  when the configured binary lacked `libjxl`.
+- **Full suite.** 30 of 31 Meson suites passed with isolated preferences and
+  temporary directories. The only failure was the existing fatal
+  out-of-range audio-stream warning in `mpv-backend-state` recorded in
+  [the pre-push checks](#aud-20261201-publish-local-work--pre-push-regression-checks).
+
 ### AUD-20261201-publish-local-work — Pre-push regression checks
 
 - **Task and baseline.** `TASK-20261201-publish-local-work`, Codex (GPT-6),

@@ -924,7 +924,8 @@ public class BulkConversionController : Object {
                             // video. Refuse any unexpected external artifact.
                             if (Path.get_dirname (artifact) != staging)
                                 throw new IOError.PERMISSION_DENIED ("An output artifact is outside the owned staging directory.");
-                            string artifact_desired = ConversionUtils.build_collage_output_path (final_path);
+                            string artifact_desired = ConversionUtils.build_collage_output_path (
+                                final_path, settings.runtime_options.collage_settings.format);
                             string final_artifact = publish_staged_file (artifact, artifact_desired, items);
                             final_paths += final_artifact;
                             published.add (final_artifact);
