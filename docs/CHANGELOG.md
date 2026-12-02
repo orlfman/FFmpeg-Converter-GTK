@@ -8,10 +8,7 @@ it does not require another entry about updating the log.
 
 ## Active work
 
-- **TASK-20261202-release-2.2.0** — Publish GitHub and AUR version 2.2.0.
-  Codex (GPT-6), 2026-12-02 00:10 America/Phoenix (UTC−07:00), primary
-  worktree on `main` at `47ccdc2`. Scope covers the version files,
-  release notes, tagged source and AUR packaging. In progress.
+No active work.
 
 When claiming a task, replace the line above with an entry using these fields.
 Keep other agents' entries intact; restore the line only when none remain.
@@ -27,6 +24,27 @@ Dependencies / blockers / next action:
 ```
 
 ## History
+
+### TASK-20261202-release-2.2.0 — Publish version 2.2.0
+
+- **Agent and baseline.** Codex (GPT-6), 2026-12-02 America/Phoenix
+  (UTC−07:00), primary worktree on `main` at `47ccdc2`. Selected a minor
+  release for the new collage export formats and 8K size.
+- **GitHub.** Release commit `a75baa1`, annotated tag `v2.2.0`, and
+  [GitHub release](https://github.com/orlfman/FFmpeg-Converter-GTK/releases/tag/v2.2.0).
+  The published text matches the checked-in
+  [release notes](release-notes-2.2.0.md).
+- **AUR.** Commit `b43adfd` updates
+  [ffmpeg-converter-gtk](https://aur.archlinux.org/packages/ffmpeg-converter-gtk)
+  to 2.2.0-1. Verified the remote branch and its public `.SRCINFO`.
+- **Verification.** Built the release profile from an export of the tag
+  commit and staged the binary, desktop entry and icon. Verified and built
+  the AUR package from the published GitHub archive with `makepkg`. Checked
+  package metadata and the binary, desktop entry, icon and license.
+  `namcap` repeated its advisory about `ffmpeg`, which is required at
+  runtime as a subprocess. The release retained the previously recorded
+  30/31 Meson result for the feature changes. Package built without system
+  installation.
 
 ### TASK-20261201-publish-collage-formats — Publish the collage format implementation and audit
 
