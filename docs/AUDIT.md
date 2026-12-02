@@ -58,6 +58,205 @@ fixed, verified, deferred or reopened; retain the history below.
 
 ## Audit history
 
+### AUD-20261201-publish-local-work — Pre-push regression checks
+
+- **Task and baseline.** `TASK-20261201-publish-local-work`, Codex (GPT-6),
+  2026-12-01 America/Phoenix (UTC−07:00), primary worktree, `main` at
+  `aeab1bf`.
+- **Checks.** The development build passed. The Meson suite ran with isolated
+  XDG config, cache and temporary directories and `GTK_A11Y=none`. It passed
+  30 of 31 suites, including `smart-optimizer-audio` and
+  `combine-window-state`. The only failure was the fatal out-of-range audio
+  stream warning in `mpv-backend-state`, previously reproduced at `ece8fca`
+  in `AUD-20261201-smart-no-audio-review`.
+
+### AUD-20261201-smart-no-audio-review — Independent audit and follow-up fixes for Smart Optimizer audio changes
+
+- **Task and baseline.** `TASK-20261201-smart-no-audio-review`, Gemini (Gemini 4
+  Neon), 2026-12-01 America/Phoenix (UTC−07:00), primary worktree, `main` at
+  `ece8fca` plus Codex's uncommitted `TASK-20261201-smart-no-audio-fix`.
+- **Scope.** Audited every modified file in `TASK-20261201-smart-no-audio-fix`
+  and interacting paths across `AppController`, `Converter`, `MainWindow`,
+  `AudioSettings`, `AudioProcessingSettings`, `BaseCodecTab`, `CodecPresets`,
+  `SmartCodecResolver`, `BulkConversionController`, `BulkSettingsEdits`,
+  `TrimTab`, `SubtitlesTab`, `SettingsDialog` and tests. Confirmed Codex's fixes
+  for `SO-AUDIO-F1`–`SO-AUDIO-F5` address the originally reported bugs, and
+  identified two Medium follow-up findings introduced or exposed by those fixes;
+  both were fixed and verified in the same task.
+- **SO-AUDIO-REV-F1 (Medium, verified, owner: Gemini).** Manual edits to a codec
+  tab's Audio or Audio Processing controls after a silent (`No Audio`)
+  single-file optimization did not clear `BaseCodecTab.optimized_silent_source`
+  (`src/encoders/base-codec-tab.vala`, `src/app/converter.vala`). Re-enabling
+  Include Audio (when it had been off during a `No Audio` run) or changing audio
+  codec, bitrate, keep-all-audio or audio processing controls left
+  `strips_optimized_audio()` returning `true`, so `Converter.snapshot_config()`
+  silently forced `-an`, discarded the user's audio edits, and still matched the
+  staged silent size report. **Fix:** added programmatic-update-guarded
+  `AudioSettings.user_audio_edited` (`src/audio/audio-settings.vala`) and
+  `AudioProcessingSettings.user_edited` (`src/audio/audio-processing-settings.vala`)
+  signals wired in `BaseCodecTab.build_shared_audio_groups()` to clear
+  `optimized_silent_source = null`, while keeping background audio probe
+  transitions (`CHECKING` → `FOUND`/`MISSING`/`ERROR`), container/constraint
+  rebuilds and programmatic recommendation application from clearing the silent
+  override. **Verification:** unit/widget test
+  `/audio-settings/user-edit-signal/ignores-probes-fires-on-manual-edits` and
+  end-to-end GTK/FFmpeg/FFprobe regression
+  `/smart-optimizer/audio/checking-lock-and-manual-audio-edits` (re-enabling
+  Include Audio, switching Audio Codec to Copy, and enabling Audio Normalization
+  all cleared `strips_optimized_audio()`, produced audible outputs verified by
+  FFprobe, and emitted no stale silent size report; probe settling preserved the
+  override).
+- **SO-AUDIO-REV-F2 (Medium, verified, owner: Gemini).** `AudioSettings.set_audio_enabled()`
+  (`src/audio/audio-settings.vala`) guarded only `AudioProbeDisplayState.MISSING`
+  and unconditionally called `expander.set_sensitive (true)` for other states.
+  Because `SO-AUDIO-F4` now allows silent single-file Smart Optimizer runs
+  (`No Audio` on or `Include Audio` off) to start and complete while the
+  independent codec-tab audio probe is still `CHECKING`, recommendation
+  application (`reset_defaults()` / `apply_audio()` / `set_audio_enabled(false)`)
+  prematurely unlocked the `Include Audio` expander while the badge still showed
+  `"Checking audio stream..."`. Codex's `smart-optimizer-audio` test had flipped
+  `CHECKING` → `FOUND` before waiting for completion and therefore missed this.
+  **Fix:** guarded `AudioProbeDisplayState.CHECKING` in
+  `AudioSettings.set_audio_enabled()` to keep `expander.set_sensitive (false)`
+  while updating `desired_audio_enabled` and `enable_expansion`; probe completion
+  (`FOUND`/`UNKNOWN`/`ERROR`) restores sensitivity via `restore_user_audio_state()`.
+  **Verification:** widget test
+  `/audio-settings/probe/set-audio-enabled-preserves-checking-lock` and
+  end-to-end GTK regression
+  `/smart-optimizer/audio/checking-lock-and-manual-audio-edits` (optimization
+  completed while `CHECKING` kept `audio_expander.sensitive == false`, then
+  settling to `FOUND` unlocked it while keeping `strips_optimized_audio()` true).
+- **Checks and limits.**
+  - `meson compile -C builddir-dev`: passed with the same 3 pre-existing Vala
+    warnings (no new warnings).
+  - Direct display run of `builddir-dev/audio-settings-test` (`GTK_A11Y=none`):
+    54/54 passed (all GTK widget tests executed without skipping, including both
+    new tests).
+  - Full `GTK_A11Y=none meson test -C builddir-dev --print-errorlogs`: 30/31
+    passed, including `smart-optimizer-audio` (both tests, 13.54 s),
+    `bulk-playback`, `smart-codec-widgets`, `bulk-conversion-widgets`, and
+    `audio-settings` (headless suite skips widget cases as configured). Only
+    failure: pre-existing `mpv-backend-state` (`FATAL-WARNING` on out-of-range
+    audio index, already reproduced at `ece8fca` in
+    `AUD-20261201-smart-no-audio-fix`).
+  - `git diff --check`: clean.
+  - Limits: no manual interactive walkthrough in the desktop window; changes
+    remain uncommitted alongside `TASK-20261201-smart-no-audio-fix`; untracked
+    `CLAUDE.md` and `GEMINI.md` preserved untouched.
+
+### AUD-20261201-smart-no-audio-fix — Verification of the Smart Optimizer audio fixes
+
+- **Task and baseline.** TASK-20261201-smart-no-audio-fix, Codex, 2026-12-01
+  America/Phoenix, `main` at `ece8fca` plus the uncommitted audit logs.
+- **SO-AUDIO-F1 verified.** Explicit No Audio applies to the source and codec
+  of the accepted single-file recommendation. Clearing the switch clears that
+  output override immediately. FFprobe confirmed one video stream and zero
+  audio streams on the first auto-conversion, then one video and one audio
+  stream after clearing the switch and rerunning. All 16 outputs matched for
+  SVT-AV1, x265, x264 and VP9 in Target Size and Quality Ceiling. The GTK
+  regression also restored audio on an ordinary Convert without rerunning the
+  solver.
+- **SO-AUDIO-F2 verified.** Include Audio keeps the user's request when
+  analysis encounters a silent source. Subsequent regular and folder Convert
+  actions on audible inputs both retained audio in the GTK regression.
+- **SO-AUDIO-F3 verified.** No Audio remains visible during analysis-only work
+  and retains its selection through an Auto-Convert cycle. Folder Optimize
+  with Auto-Convert off prepared a silent profile and produced no file until
+  Convert. FFprobe confirmed that the prepared output was silent.
+- **SO-AUDIO-F4 verified.** A silent analysis started while the independent
+  codec-tab audio probe was pending and survived that probe's state changing.
+  Its later Convert also proceeded while the tab reported Checking. A separate
+  x264 run confirmed that clearing No Audio during analysis invalidates the
+  pending recommendation and produces no output.
+- **SO-AUDIO-F5 verified.** The staged report now checks the input signature
+  and captured conversion settings, including effective output audio and pass
+  mode. The GTK regression observed a report after a matching export and no
+  extra report after clearing No Audio or switching to a new input.
+- **Full-suite results.** With `GTK_A11Y=none` for this desktop's unavailable
+  accessibility bus, 30 of 31 Meson suites passed. `mpv-backend-state` aborted
+  on the out-of-range audio index warning. An isolated build of `ece8fca`
+  reproduced that same failure. The new `smart-optimizer-audio` GTK test ran
+  and passed, and `git diff --check` passed.
+
+### AUD-20261201-smart-no-audio — Smart Optimizer audio state
+
+- **Task and baseline.** TASK-20261201-smart-no-audio-audit, Codex (GPT-6),
+  2026-12-01 America/Phoenix, `main` at `ece8fca`. Audited the shared codec-tab
+  controls, single-file recommendation and conversion, and folder settings handoff.
+- **SO-AUDIO-F1 (Medium, open, unassigned).** A successful single-file run
+  with No Audio on turns off the regular Include Audio control. The shared
+  [`AppController`](../src/app/app-controller.vala#L1130) combines the two inputs
+  and [writes the combined result back](../src/app/app-controller.vala#L1313).
+  [`set_audio_enabled()`](../src/audio/audio-settings.vala#L724) records the
+  requested Include Audio state. The
+  [No Audio change handler](../src/encoders/base-codec-tab.vala#L870) only updates
+  its own flag, so a subsequent run still treats audio as disabled. Reproduced
+  with Auto-Convert on: start with a source containing AAC, run Smart Optimizer
+  with No Audio on, clear No Audio, then run Smart Optimizer again. The final
+  FFmpeg command still uses `-an`. FFprobe found zero audio streams in both
+  outputs for each of SVT-AV1, x265, x264 and VP9 in both Target Size and Quality
+  Ceiling mode. Turning Include Audio back on and rerunning x264 Quality
+  Ceiling produced an AAC track. Keep the optimizer's output override separate
+  from the regular audio preference and recalculate the audio budget on retry.
+- **SO-AUDIO-F2 (Medium, open, unassigned).** The same write also turns the
+  source probe's temporary silent-file state into a lasting mute. Select a
+  silent video in a fresh x264 tab, leave No Audio and Auto-Convert off, and
+  optimize. Select a different file with AAC and click Convert. FFprobe found
+  zero audio streams. A subsequent ordinary folder Convert on a folder containing
+  the AAC source also produced zero audio streams. A successful probe
+  [restores the saved Include Audio preference](../src/audio/audio-settings.vala#L812),
+  and the [folder capture reads it](../src/app/main.vala#L542). Preserve the
+  user's Include Audio preference when the current file has no audio and test
+  both single-file and folder transitions.
+- **SO-AUDIO-F3 (Low, open usability issue, unassigned).** Cycling Auto-Convert
+  off and back on loses a deliberate per-tab No Audio selection. Confirmed with
+  the global default off and the x264 tab's local switch on. The
+  [shared handler](../src/encoders/base-codec-tab.vala#L765) hides and clears
+  No Audio, then reloads the global default. The same visibility rule makes
+  the No Audio switch unavailable when the user wants to analyze and review
+  settings before converting. The current behavior follows an explicit UI
+  policy. Preserve the local choice across Auto-Convert changes and decide how
+  the optimizer should expose audio policy during analysis-only work.
+- **SO-AUDIO-F4 (Low, open, unassigned).** With No Audio explicitly on,
+  [single-file analysis aborts while the codec-tab audio probe is pending](../src/app/app-controller.vala#L1120).
+  Reproduced by putting x264's separate probe state in Checking and starting
+  Smart Optimizer with No Audio on. The status asks the user to wait and try
+  again before considering the strip request. The
+  [audio planner sets the track count and budget to zero](../src/optimizer/smart-optimizer-logic.vala#L1063)
+  for explicit stripping. Review the start gate and the matching completion
+  guard together so irrelevant audio probe changes cannot block or discard a
+  silent run.
+- **SO-AUDIO-F5 (Low, open, unassigned).** A size report from a silent-source
+  recommendation can attach to the conversion of a different file. In the
+  SO-AUDIO-F2 reproduction, the second file's Console report included the
+  first file's 4,096 KiB target and 3,974 KiB two-pass plan. The
+  [staged-report lookup](../src/app/converter.vala#L255) checks only the codec,
+  so changes in input and effective audio policy do not invalidate its size
+  comparison. Bind the report to the analyzed input and output settings or
+  clear it when either changes.
+- **Folder behavior.** After an analysis-only run with audio, turning No Audio
+  on and clicking Convert retained the prepared AAC output. This follows the
+  [folder workflow](manual-bulk-conversion-plan.md#4-preserve-normal-editing-and-operation-behavior),
+  where optimizer controls apply to the next Optimize and codec audio controls
+  can edit prepared outputs. A single-file run can still carry its accidental
+  Include Audio mute into folder mode as described in SO-AUDIO-F2.
+- **Stale-result guard.** Clearing No Audio immediately after starting x264
+  analysis discarded the in-progress result and left Include Audio enabled.
+  The switch comparison in the
+  [completion guard](../src/app/app-controller.vala#L374) was exercised through
+  the application controller.
+- **Evidence.** A disposable GTK harness drove the application widgets,
+  controller and actual FFmpeg conversions using a four-second synthetic
+  H.264/AAC clip and a video-only copy. FFprobe verified output stream counts.
+  Six focused Meson suites passed from an isolated build of the audited source.
+  `smart-codec-widgets` and `bulk-conversion-widgets` exercised the GTK cases
+  skipped by the headless resolver and bulk suites. The full suite was outside
+  this audit's scope.
+  The existing widget parity test exercises one applied recommendation per case
+  and [simulates stripping directly](../tests/combine-window-state-test.vala#L8497).
+  Add transition coverage through the optimizer controller when fixing the
+  findings. No product source changes or installed-app changes were made.
+
 ### AUD-20261114-release-2.1.1 — Release readiness
 
 - **Task/agent/date/base:** TASK-20261114-release-2.1.1, Codex (GPT-6),

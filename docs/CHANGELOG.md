@@ -25,6 +25,153 @@ Dependencies / blockers / next action:
 
 ## History
 
+### TASK-20261201-publish-local-work — Commit pending application and documentation changes
+
+- **Agent and baseline.** Codex (GPT-6), 2026-12-01 America/Phoenix
+  (UTC−07:00), primary worktree, `main` based on `ece8fca`.
+- **Commits.** `6726d8c` preserves audio settings across Smart Optimizer runs,
+  `b128756` labels development builds in the About dialog, and `aeab1bf` adds an
+  8K collage size. This documentation commit includes the collage format plan,
+  the agent guide pointers, and the accumulated changelog and audit entries.
+- **Verification.** The development build and whitespace checks passed.
+  Meson passed 30 of 31 suites. See
+  [the pre-push regression checks](AUDIT.md#aud-20261201-publish-local-work--pre-push-regression-checks)
+  for the existing mpv failure.
+
+### TASK-20261201-collage-format-plan — Plan collage image format and quality support (PNG, JPEG, JXL)
+
+- **Agent and baseline.** Gemini (Gemini 4 Neon), 2026-12-01 America/Phoenix
+  (UTC−07:00), primary worktree, `main` at `ece8fca` plus uncommitted local
+  changes. Uncommitted.
+- **Changes.** Created and updated
+  [collage-image-format-plan.md](collage-image-format-plan.md) covering
+  `CollageFormat` (`PNG`, `JPEG`, `JXL`), format-specific quality controls
+  (PNG compression `0–9`, JPEG subsampling `4:2:0`/`4:2:2`/`4:4:4` and native
+  `-q:v 2–31`, JXL lossless, all 9 named effort/speed levels `1–9`, and
+  Butteraugli distance `0.5–15.0` in `0.5` steps),
+  verified FFmpeg encoder differences vs GIMP, `AppSettings` and
+  `ConversionRuntimeOptions` persistence/snapshotting, runtime `libjxl`
+  capability probing, Preferences and `CollageWindow` UI updates, all four
+  collage paths (including `BulkConversionController` artifact publishing and
+  `TrimRunner`), visibility rules (all collage option rows hidden when automatic
+  collage generation is off), and regression tests.
+- **Verification.** Verified local FFmpeg `png -compression_level 0/9`,
+  `mjpeg -pix_fmt yuv420p/yuv422p/yuv444p -color_range pc -q:v 2/2.5/3/31`
+  (and confirmed `yuvj440p` is unsupported), and `libjxl -distance 0/0.5/1.0/2.0/15.0`
+  with `-effort 3/7/8` via FFprobe on synthetic clips; documentation-only
+  change, no code rebuild needed.
+- **Status.** Plan finalized and ready for implementation.
+
+### TASK-20261201-collage-8k — Add 8K collage size option
+
+- **Agent and baseline.** Gemini (Gemini 4 Neon), 2026-12-01 America/Phoenix
+  (UTC−07:00), primary worktree, `main` at `ece8fca` plus uncommitted local
+  changes. Uncommitted.
+- **Changes.** Added `CollageSize.UHD_8K` (`"8k"` / `"8K"`, twelve 1920×1080
+  tiles → 7680×3240 PNG) to `src/util/constants.vala`, updated the settings
+  header comment in `src/app/app-settings.vala`, and expanded collage size
+  dimension, widget-subtitle, FFmpeg argv and persistence assertions in
+  `tests/combine-window-state-test.vala`.
+- **Verification.** `meson compile -C builddir-dev` succeeded with the 3
+  existing Vala warnings. With isolated `XDG_CONFIG_HOME` and `GTK_A11Y=none`,
+  `combine-window-state` passed (1/1) and direct display run of
+  `combine-window-state-test -r /collage` passed 8/8 (including
+  `/collage/size/row-follows-the-switch`, `/collage/size/tiles-the-grid-exactly`,
+  `/collage/size/reaches-the-ffmpeg-command`) plus `/app-settings/collage/size-persists`.
+  `git diff --check` clean. No full-size 8K PNG render was run interactively.
+- **Status.** Complete; uncommitted, not installed.
+
+### TASK-20261201-about-dev-label — Show "Development Version" in About dialog on dev builds
+
+- **Agent and baseline.** Gemini (Gemini 4 Neon), 2026-12-01 America/Phoenix
+  (UTC−07:00), primary worktree, `main` at `ece8fca` plus the uncommitted Smart
+  Optimizer audio changes. Uncommitted.
+- **Changes.** Added `AppIdentity.ABOUT_VERSION` in `src/util/constants.vala`
+  (`AppVersion.VERSION + " (Development Version)"` under `DEVELOPMENT_PROFILE`,
+  plain `AppVersion.VERSION` otherwise) and updated `AboutDialog.show_about()`
+  in `src/ui/about-dialog.vala` to pass `AppIdentity.ABOUT_VERSION`. Keeps
+  `AppVersion.VERSION` untouched for update checks and release builds.
+- **Verification.** `meson compile -C builddir-dev` succeeded with the 3
+  existing Vala warnings; verified `2.1.1 (Development Version)` is embedded in
+  `builddir-dev/ffmpeg-converter-gtk-devel`. `update-checker` and
+  `hamburger-recent-menu-rebuild` passed (2/2). `git diff --check` clean.
+  Release profile build and interactive About dialog check not run.
+- **Status.** Complete; uncommitted, not installed (user can rebuild/install
+  with `./DevTools/build.sh --dev`).
+
+### TASK-20261201-smart-no-audio-review — Audit and fix follow-up issues in Smart Optimizer audio changes
+
+- **Agent and baseline.** Gemini (Gemini 4 Neon), 2026-12-01 America/Phoenix
+  (UTC−07:00), primary worktree, `main` at `ece8fca` plus Codex's uncommitted
+  `TASK-20261201-smart-no-audio-fix`. Uncommitted.
+- **Audit and changes.** Independently reviewed `TASK-20261201-smart-no-audio-fix`
+  across all modified and interacting paths. Confirmed `SO-AUDIO-F1`–`SO-AUDIO-F5`
+  and found and fixed two Medium follow-up issues (`SO-AUDIO-REV-F1`,
+  `SO-AUDIO-REV-F2`):
+  - `src/audio/audio-settings.vala`: keep `audio_expander` insensitive in
+    `set_audio_enabled()` when `audio_probe_state == AudioProbeDisplayState.CHECKING`
+    so silent optimizations completing mid-probe do not prematurely unlock audio
+    controls (`SO-AUDIO-REV-F2`). Added programmatic-update-guarded
+    `user_audio_edited` signal so genuine user audio edits are distinguished from
+    background probe updates and codec-list rebuilds (`SO-AUDIO-REV-F1`).
+  - `src/audio/audio-processing-settings.vala`: added programmatic-update-guarded
+    `user_edited` signal (`SO-AUDIO-REV-F1`).
+  - `src/encoders/base-codec-tab.vala`: clear `optimized_silent_source` when
+    `audio_settings.user_audio_edited` or `audio_processing_settings.user_edited`
+    fires so manual edits to Include Audio, audio codec/options or audio
+    processing override a prior `No Audio` optimization and avoid stale silent
+    size reports (`SO-AUDIO-REV-F1`).
+  - `tests/audio-settings-test.vala` and `tests/bulk-playback-test.vala`: added
+    widget and end-to-end GTK/FFmpeg/FFprobe regression tests covering both
+    findings and verifying probe completion preserves the silent override.
+- **Verification.** `meson compile -C builddir-dev` passed with the 3 existing
+  Vala warnings. Direct display run of `builddir-dev/audio-settings-test`
+  (`GTK_A11Y=none`) passed 54/54 tests without skips. Full
+  `GTK_A11Y=none meson test -C builddir-dev --print-errorlogs` passed 30/31
+  suites (including the extended `smart-optimizer-audio` suite); the only
+  failure is the pre-existing `mpv-backend-state` fatal-warning failure
+  reproduced at `ece8fca`. `git diff --check` clean. See
+  [AUD-20261201-smart-no-audio-review](AUDIT.md#aud-20261201-smart-no-audio-review--independent-audit-and-follow-up-fixes-for-smart-optimizer-audio-changes).
+- **Status.** Complete. `SO-AUDIO-REV-F1` and `SO-AUDIO-REV-F2` are verified.
+  Local changes remain uncommitted; no installation performed.
+
+### TASK-20261201-smart-no-audio-fix — Fix Smart Optimizer audio state and size reporting
+
+- **Agent and baseline.** Codex, 2026-12-01 America/Phoenix (UTC−07:00),
+  `main` at `ece8fca` with the audit logs already uncommitted.
+- **Changes.** Keep single-file No Audio as an output override for the
+  optimized source, preserve Include Audio across optimization, expose No Audio
+  independently of Auto-Convert, and bypass the separate single-file audio
+  probe for deliberately silent output. Match staged size reports to the input
+  and effective conversion settings.
+- **Verification.** Added `smart-optimizer-audio`, a GTK regression with real
+  FFmpeg conversions and FFprobe checks. A separate four-codec matrix verified
+  all 16 Target Size and Quality Ceiling outputs. Development build passed
+  with the three existing Vala warnings. The full suite with `GTK_A11Y=none`
+  had 30 passes and one `mpv-backend-state` failure reproduced at `ece8fca`.
+  `git diff --check` passed. See
+  [the audit follow-up](AUDIT.md#aud-20261201-smart-no-audio-fix--verification-of-the-smart-optimizer-audio-fixes).
+- **Status.** SO-AUDIO-F1 through SO-AUDIO-F5 are verified. Local changes are
+  uncommitted.
+
+### TASK-20261201-smart-no-audio-audit — Audit No Audio on the codec tabs
+
+- **Agent and baseline.** Codex (GPT-6), 2026-12-01 19:35–19:41
+  America/Phoenix (UTC−07:00), primary worktree, `main` at `ece8fca`.
+- **Findings.** Single-file Smart Optimizer overwrites Include Audio when
+  either No Audio is active or the source has no audio. A later optimization,
+  ordinary conversion or folder export can remain silent. Cycling Auto-Convert
+  loses a tab's choice, explicit stripping still waits for a separate audio
+  probe, and a staged size report can carry over to another input. Reproductions
+  and follow-up actions are in
+  [AUD-20261201-smart-no-audio](AUDIT.md#aud-20261201-smart-no-audio--smart-optimizer-audio-state).
+- **Verification.** Exercised all four codecs with Target Size and Quality
+  Ceiling, including FFprobe checks on both sides of the toggle. Also verified
+  single-file and folder carryover, the x264 recovery path and the in-progress
+  result guard. Six focused Meson suites passed, including the live GTK suites.
+- **Status.** Audit complete. The two shared logs are updated and uncommitted.
+  The five findings are open and unassigned. No application changes or installation.
+
 ### TASK-20261114-release-2.1.1 — Version 2.1.1
 
 - **Agent/date/base:** Codex (GPT-6), 2026-11-14 America/Phoenix; main at
