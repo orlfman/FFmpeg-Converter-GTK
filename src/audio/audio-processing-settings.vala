@@ -17,7 +17,10 @@ public class AudioProcessingSettings : Object {
     private Adw.ActionRow channel_row;
     private DropDown channel_combo;
 
+    private int programmatic_update_depth = 0;
+
     public signal void changed ();
+    internal signal void user_edited ();
 
     public AudioProcessingSettings (bool allow_peak_normalization = true,
                                     string title = "Audio Processing",
@@ -97,35 +100,48 @@ public class AudioProcessingSettings : Object {
         group.add (channel_row);
     }
 
+    private void notify_user_edited () {
+        if (programmatic_update_depth == 0) {
+            user_edited ();
+        }
+    }
+
     private void connect_signals () {
         normalize_row_switch.notify["active"].connect (() => {
             normalize_mode_row.set_visible (
                 normalize_row_switch.get_active () && allow_peak_normalization
             );
+            notify_user_edited ();
             changed ();
         });
 
         normalize_mode_combo.notify["selected"].connect (() => {
+            notify_user_edited ();
             changed ();
         });
 
         fade_in_switch.notify["active"].connect (() => {
             fade_in_spin.set_sensitive (fade_in_switch.active);
+            notify_user_edited ();
             changed ();
         });
         fade_in_spin.value_changed.connect (() => {
+            notify_user_edited ();
             changed ();
         });
 
         fade_out_switch.notify["active"].connect (() => {
             fade_out_spin.set_sensitive (fade_out_switch.active);
+            notify_user_edited ();
             changed ();
         });
         fade_out_spin.value_changed.connect (() => {
+            notify_user_edited ();
             changed ();
         });
 
         channel_combo.notify["selected"].connect (() => {
+            notify_user_edited ();
             changed ();
         });
     }
@@ -153,25 +169,35 @@ public class AudioProcessingSettings : Object {
     }
 
     public void apply_snapshot (AudioProcessingSettingsSnapshot snapshot) {
-        normalize_row_switch.set_active (snapshot.normalize_enabled);
-        if (allow_peak_normalization) {
-            normalize_mode_combo.set_selected (snapshot.normalize_ebu ? 0U : 1U);
-        } else {
-            normalize_mode_combo.set_selected (0);
-        }
+        programmatic_update_depth++;
+        try {
+            normalize_row_switch.set_active (snapshot.normalize_enabled);
+            if (allow_peak_normalization) {
+                normalize_mode_combo.set_selected (snapshot.normalize_ebu ? 0U : 1U);
+            } else {
+                normalize_mode_combo.set_selected (0);
+            }
 
-        fade_in_switch.set_active (snapshot.fade_in_enabled);
-        fade_in_spin.set_value (snapshot.fade_in_duration);
-        fade_out_switch.set_active (snapshot.fade_out_enabled);
-        fade_out_spin.set_value (snapshot.fade_out_duration);
-        channel_combo.set_selected ((uint) snapshot.channel_downmix);
+            fade_in_switch.set_active (snapshot.fade_in_enabled);
+            fade_in_spin.set_value (snapshot.fade_in_duration);
+            fade_out_switch.set_active (snapshot.fade_out_enabled);
+            fade_out_spin.set_value (snapshot.fade_out_duration);
+            channel_combo.set_selected ((uint) snapshot.channel_downmix);
+        } finally {
+            programmatic_update_depth--;
+        }
     }
 
     public void restore_fades_only (AudioProcessingSettingsSnapshot snapshot) {
-        fade_in_switch.set_active (snapshot.fade_in_enabled);
-        fade_in_spin.set_value (snapshot.fade_in_duration);
-        fade_out_switch.set_active (snapshot.fade_out_enabled);
-        fade_out_spin.set_value (snapshot.fade_out_duration);
+        programmatic_update_depth++;
+        try {
+            fade_in_switch.set_active (snapshot.fade_in_enabled);
+            fade_in_spin.set_value (snapshot.fade_in_duration);
+            fade_out_switch.set_active (snapshot.fade_out_enabled);
+            fade_out_spin.set_value (snapshot.fade_out_duration);
+        } finally {
+            programmatic_update_depth--;
+        }
     }
 
     public void reset_defaults () {
@@ -183,8 +209,13 @@ public class AudioProcessingSettings : Object {
     }
 
     public void clear_fades () {
-        fade_in_switch.set_active (false);
-        fade_out_switch.set_active (false);
+        programmatic_update_depth++;
+        try {
+            fade_in_switch.set_active (false);
+            fade_out_switch.set_active (false);
+        } finally {
+            programmatic_update_depth--;
+        }
         changed ();
     }
 

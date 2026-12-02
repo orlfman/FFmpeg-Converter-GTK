@@ -20,12 +20,17 @@ private class SmartOptimizerRunSnapshot : Object {
     public SmartOptimizerLogic.QualityIntent quality_intent =
         SmartOptimizerLogic.QualityIntent.MEDIUM;
     public bool strip_audio_requested = false;
+    public bool include_audio_requested = true;
     public bool audio_output_enabled = true;
     public bool audio_probe_pending = false;
     public bool preserve_all_audio_tracks = false;
     public bool audio_requires_reencode = false;
     public string ffmpeg_path = "";
     public string ffprobe_path = "";
+
+    public bool includes_audio () {
+        return !strip_audio_requested && include_audio_requested;
+    }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -237,12 +242,15 @@ public class AppController : Object {
             snapshot.quality_mode = smart_tab.get_quality_mode_active ();
             snapshot.quality_intent = smart_tab.get_quality_intent ();
             snapshot.strip_audio_requested = smart_tab.get_strip_audio_active ();
-
             AudioSettings audio = smart_tab.get_audio_settings_ref ();
-            snapshot.audio_output_enabled = audio.is_audio_enabled_for_output ();
-            snapshot.audio_probe_pending = audio.is_audio_probe_pending ();
-            snapshot.preserve_all_audio_tracks = audio.get_keep_all_audio_requested ();
-            snapshot.audio_requires_reencode = audio.requires_audio_reencode ();
+            if (!snapshot.strip_audio_requested)
+                snapshot.include_audio_requested = audio.get_audio_enabled_requested ();
+            if (snapshot.includes_audio ()) {
+                snapshot.audio_output_enabled = audio.is_audio_enabled_for_output ();
+                snapshot.audio_probe_pending = audio.is_audio_probe_pending ();
+                snapshot.preserve_all_audio_tracks = audio.get_keep_all_audio_requested ();
+                snapshot.audio_requires_reencode = audio.requires_audio_reencode ();
+            }
         }
 
         // Match Source is derived from the same synchronous file identity used
@@ -257,16 +265,6 @@ public class AppController : Object {
         snapshot.ffmpeg_path = settings.ffmpeg_path;
         snapshot.ffprobe_path = settings.ffprobe_path;
         return snapshot;
-    }
-
-    private static bool string_arrays_equal (string[] left, string[] right) {
-        if (left.length != right.length)
-            return false;
-        for (int i = 0; i < left.length; i++) {
-            if (left[i] != right[i])
-                return false;
-        }
-        return true;
     }
 
     private static bool general_settings_equal (GeneralSettingsSnapshot left,
@@ -311,7 +309,7 @@ public class AppController : Object {
             && left.pixel_format.ten_bit_format_text
                 == right.pixel_format.ten_bit_format_text
             && left.video_filters.hdr_filter == right.video_filters.hdr_filter
-            && string_arrays_equal (
+            && StringArrayUtils.equal (
                 left.video_filters.processing_filters,
                 right.video_filters.processing_filters);
     }
@@ -375,6 +373,7 @@ public class AppController : Object {
             && expected.content_override == current.content_override
             && expected.optimize_for_delivery == current.optimize_for_delivery
             && expected.strip_audio_requested == current.strip_audio_requested
+            && expected.include_audio_requested == current.include_audio_requested
             && expected.audio_output_enabled == current.audio_output_enabled
             && expected.audio_probe_pending == current.audio_probe_pending
             && expected.preserve_all_audio_tracks == current.preserve_all_audio_tracks
@@ -744,6 +743,7 @@ public class AppController : Object {
             // backstop for changes that race with async completion.
             if (smart_opt_cancel != null)
                 cancel_smart_optimizer ();
+            converter.clear_smart_size_report ();
             bool folder = file_pickers.kind == InputSourceKind.FOLDER;
             bool single_file = file_pickers.kind == InputSourceKind.FILE;
             string path = single_file ? file_pickers.source_path : "";
@@ -776,7 +776,10 @@ public class AppController : Object {
             );
             foreach (unowned ISmartCodecTab smart_tab in codec_registry.get_values ()) {
                 var base_tab = smart_tab as BaseCodecTab;
-                if (base_tab != null) base_tab.set_folder_input_mode (folder);
+                if (base_tab != null) {
+                    base_tab.set_optimized_silent_source (null);
+                    base_tab.set_folder_input_mode (folder);
+                }
             }
             if (!folder) update_codec_source_file_size (path);
 
@@ -1027,7 +1030,7 @@ public class AppController : Object {
         }
         // A new analysis supersedes any not-yet-consumed report staged by an
         // older recommendation, including when this run cannot start.
-        converter.stage_smart_size_report ("", 0, 0, 0.0);
+        converter.clear_smart_size_report ();
 
         string input_file = file_pickers.source_path;
         if (input_file.length == 0) {
@@ -1127,9 +1130,7 @@ public class AppController : Object {
             return;
         }
 
-        bool strip_audio = run_snapshot.strip_audio_requested
-            || !run_snapshot.audio_output_enabled;
-        ctx.strip_audio = strip_audio;
+        ctx.strip_audio = !run_snapshot.includes_audio ();
         ctx.preserve_all_audio_tracks_requested =
             run_snapshot.preserve_all_audio_tracks;
         ctx.audio_requires_reencode = run_snapshot.audio_requires_reencode;
@@ -1312,27 +1313,23 @@ public class AppController : Object {
 
             // Apply recommendation via the codec registry
             if (smart_tab != null) {
+                AudioSettings audio = smart_tab.get_audio_settings_ref ();
+                bool include_audio = audio.get_audio_enabled_requested ();
                 smart_tab.apply_smart_recommendation (rec);
-                if (strip_audio) {
-                    smart_tab.get_audio_settings_ref ().set_audio_enabled (false);
-                }
+                if (!include_audio)
+                    audio.set_audio_enabled (false);
             }
-
-            // Carry the exact solved target—not a re-read of the spin button—
-            // into the next matching conversion. This preserves trim-scaled
-            // Match Source targets and lets the runner report actual bytes.
-            converter.stage_smart_size_report (
-                rec.codec,
-                rec.pinned_axis == PinnedAxis.SIZE ? rec.target_size_kib : 0,
-                rec.pinned_axis == PinnedAxis.SIZE && rec.two_pass
-                    ? rec.expected_final_size_kib : 0,
-                rec.pinned_axis == PinnedAxis.SIZE && rec.two_pass
-                    ? rec.expected_size_error_fraction : 0.0);
+            if (codec_tab != null)
+                codec_tab.set_optimized_silent_source (run_snapshot.strip_audio_requested
+                    ? run_snapshot.input_signature : null);
 
             // Strip metadata for tiny targets — every byte counts
             if (rec.strip_metadata) {
                 general_tab.preserve_metadata.set_active (false);
             }
+
+            if (codec_tab != null && rec.pinned_axis == PinnedAxis.SIZE)
+                converter.stage_smart_size_report (run_snapshot.input_signature, codec_tab, rec);
 
             // Both numbers, always — the pinned one and the predicted one.
             // A missing x264 High10 capability is surfaced without a modal,

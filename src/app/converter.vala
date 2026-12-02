@@ -126,6 +126,15 @@ public class ConversionConfig : Object {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 public class Converter : Object {
+    private class SmartSizeReport : Object {
+        public ConversionUtils.FileSignature input;
+        public ConversionUtils.FileSignature? watermark;
+        public ConversionConfig settings;
+        public bool two_pass;
+    }
+
+    // Staged and consumed by the main thread. Workers receive only their config.
+    private SmartSizeReport? pending_smart_size_report;
     // Emitted on the main thread after a successful conversion
     public signal void conversion_done (OperationOutputResult output_result);
     public signal void conversion_succeeded (uint64 operation_id, OperationOutputResult output_result);
@@ -153,10 +162,6 @@ public class Converter : Object {
     private string _last_output_file = "";
     private string? _passlog_base = null;
     private string? _passlog_run_dir = null;
-    private string pending_smart_size_codec = "";
-    private int pending_smart_target_size_kib = 0;
-    private int pending_smart_planned_size_kib = 0;
-    private double pending_smart_planning_uncertainty = 0.0;
     private SvtAv1CrfTwoPassCapability svt_crf_two_pass_capability =
         new SvtAv1CrfTwoPassCapability ();
 
@@ -227,56 +232,104 @@ public class Converter : Object {
         return svt_crf_two_pass_capability.copy ();
     }
 
-    /** Stage a one-shot final-size report for the next conversion. */
-    public void stage_smart_size_report (string codec,
-                                         int target_size_kib,
-                                         int planned_size_kib,
-                                         double planning_uncertainty) {
-        state_mutex.lock ();
-        try {
-            if (target_size_kib > 0 && codec.length > 0) {
-                pending_smart_size_codec = codec.down ();
-                pending_smart_target_size_kib = target_size_kib;
-                pending_smart_planned_size_kib = int.max (
-                    0, planned_size_kib);
-                pending_smart_planning_uncertainty = planning_uncertainty.clamp (
-                    0.0, 0.50);
-            } else {
-                pending_smart_size_codec = "";
-                pending_smart_target_size_kib = 0;
-                pending_smart_planned_size_kib = 0;
-                pending_smart_planning_uncertainty = 0.0;
-            }
-        } finally {
-            state_mutex.unlock ();
-        }
+    internal void clear_smart_size_report () {
+        pending_smart_size_report = null;
     }
 
-    private void consume_smart_size_report (string codec,
-                                            out int target,
-                                            out int planned,
-                                            out double uncertainty) {
-        target = 0;
-        planned = 0;
-        uncertainty = 0.0;
-        state_mutex.lock ();
-        try {
-            if (pending_smart_target_size_kib > 0
-                    && pending_smart_size_codec == codec.down ()) {
-                target = pending_smart_target_size_kib;
-                planned = pending_smart_planned_size_kib;
-                uncertainty = pending_smart_planning_uncertainty;
-            }
-            // Any conversion consumes the one-shot association. If the user
-            // changed codec after optimization, do not let the old target
-            // attach itself to an unrelated later conversion.
-            pending_smart_size_codec = "";
-            pending_smart_target_size_kib = 0;
-            pending_smart_planned_size_kib = 0;
-            pending_smart_planning_uncertainty = 0.0;
-        } finally {
-            state_mutex.unlock ();
+    internal void stage_smart_size_report (ConversionUtils.FileSignature? input,
+                                          BaseCodecTab tab,
+                                          OptimizationRecommendation rec) {
+        clear_smart_size_report ();
+        if (input == null || rec.target_size_kib <= 0)
+            return;
+
+        var report = new SmartSizeReport ();
+        report.input = input;
+        report.two_pass = tab.get_two_pass ();
+        report.settings = snapshot_config (input.path, tab, tab.get_codec_builder ());
+        report.watermark = image_watermark_signature (report.settings.profile);
+        report.settings.smart_requested_size_kib = rec.target_size_kib;
+        if (rec.two_pass) {
+            report.settings.smart_planned_size_kib = int.max (0, rec.expected_final_size_kib);
+            report.settings.smart_planning_uncertainty = rec.expected_size_error_fraction.clamp (0.0, 0.50);
         }
+        pending_smart_size_report = report;
+    }
+
+    private static ConversionUtils.FileSignature? image_watermark_signature (EncodeProfileSnapshot profile) {
+        if (profile.watermark_enabled && profile.watermark_mode == "image")
+            return ConversionUtils.query_file_signature (profile.watermark_image_path);
+        return null;
+    }
+
+    private void consume_smart_size_report (string input_file, bool two_pass,
+                                            ConversionConfig config) {
+        var report = pending_smart_size_report;
+        clear_smart_size_report ();
+        if (report == null || report.input.path != input_file || report.two_pass != two_pass)
+            return;
+        var current = ConversionUtils.query_file_signature (input_file);
+        if (current == null || !report.input.matches (current)
+                || !same_size_report_settings (report.settings, config))
+            return;
+        var watermark = image_watermark_signature (config.profile);
+        if (report.watermark == null ? watermark != null
+                : watermark == null || !report.watermark.matches (watermark))
+            return;
+
+        config.smart_requested_size_kib = report.settings.smart_requested_size_kib;
+        config.smart_planned_size_kib = report.settings.smart_planned_size_kib;
+        config.smart_planning_uncertainty = report.settings.smart_planning_uncertainty;
+    }
+
+    private static bool same_size_report_settings (ConversionConfig expected,
+                                                   ConversionConfig actual) {
+        var left = expected.profile;
+        var right = actual.profile;
+        var left_keyframes = left.keyframe_settings;
+        var right_keyframes = right.keyframe_settings;
+        var left_audio = left.audio_processing;
+        var right_audio = right.audio_processing;
+        return expected.seek_enabled == actual.seek_enabled
+            && expected.seek_timestamp == actual.seek_timestamp
+            && expected.time_enabled == actual.time_enabled
+            && expected.time_timestamp == actual.time_timestamp
+            && expected.output_fps == actual.output_fps
+            && expected.runtime_options.ffmpeg_path == actual.runtime_options.ffmpeg_path
+            && expected.runtime_options.ffprobe_path == actual.runtime_options.ffprobe_path
+            && left.codec_name == right.codec_name
+            && left.container == right.container
+            && StringArrayUtils.equal (left.codec_args, right.codec_args)
+            && (left_keyframes == right_keyframes || (left_keyframes != null && right_keyframes != null
+                && left_keyframes.keyint_text == right_keyframes.keyint_text
+                && left_keyframes.custom_mode == right_keyframes.custom_mode
+                && left_keyframes.frame_rate_text == right_keyframes.frame_rate_text
+                && left_keyframes.custom_frame_rate_text == right_keyframes.custom_frame_rate_text))
+            && StringArrayUtils.equal (left.audio_args, right.audio_args)
+            && left.preserve_all_audio_tracks == right.preserve_all_audio_tracks
+            && left.audio_filters == right.audio_filters
+            && left.audio_speed_multiplier == right.audio_speed_multiplier
+            && left_audio.normalize_enabled == right_audio.normalize_enabled
+            && left_audio.normalize_ebu == right_audio.normalize_ebu
+            && left_audio.fade_in_enabled == right_audio.fade_in_enabled
+            && left_audio.fade_in_duration == right_audio.fade_in_duration
+            && left_audio.fade_out_enabled == right_audio.fade_out_enabled
+            && left_audio.fade_out_duration == right_audio.fade_out_duration
+            && left.video_filters == right.video_filters
+            && left.video_filters_skip_delogo == right.video_filters_skip_delogo
+            && left.video_speed_multiplier == right.video_speed_multiplier
+            && left.delogo_enabled == right.delogo_enabled
+            && left.delogo_regions == right.delogo_regions
+            && left.preserve_metadata == right.preserve_metadata
+            && left.remove_chapters == right.remove_chapters
+            && left.watermark_enabled == right.watermark_enabled
+            && left.watermark_mode == right.watermark_mode
+            && left.watermark_image_path == right.watermark_image_path
+            && left.watermark_image_width == right.watermark_image_width
+            && left.watermark_position == right.watermark_position
+            && left.watermark_opacity == right.watermark_opacity
+            && left.watermark_margin == right.watermark_margin
+            && left.overlay_format == right.overlay_format;
     }
 
     // ═════════════════════════════════════════════════════════════════════════
@@ -356,8 +409,11 @@ public class Converter : Object {
                                   ICodecBuilder builder,
                                   uint64 operation_id) {
         bool two_pass = codec_tab.get_two_pass ();
-        return start_execution (input_file, output_file, two_pass, operation_id,
-            () => { return snapshot_config (codec_tab, builder); });
+        return start_execution (input_file, output_file, two_pass, operation_id, () => {
+            var config = snapshot_config (input_file, codec_tab, builder);
+            consume_smart_size_report (input_file, two_pass, config);
+            return config;
+        });
     }
 
     /** Execute a captured profile without reading the live codec/General UI. */
@@ -563,28 +619,23 @@ public class Converter : Object {
     }
 
     /** Capture UI state on the main thread before starting the worker. */
-    private ConversionConfig snapshot_config (ICodecTab codec_tab,
+    private ConversionConfig snapshot_config (string input_file, ICodecTab codec_tab,
                                               ICodecBuilder builder) {
         var config = new ConversionConfig ();
         config.runtime_options = ConversionRuntimeOptions.capture_current ();
 
-        PixelFormatSettingsSnapshot? pixel_format =
-            (codec_tab is BaseCodecTab)
-            ? ((BaseCodecTab) codec_tab).snapshot_pixel_format_settings ()
-            : null;
+        var base_tab = codec_tab as BaseCodecTab;
+        PixelFormatSettingsSnapshot? pixel_format = base_tab != null
+            ? base_tab.snapshot_pixel_format_settings () : null;
         GeneralSettingsSnapshot general_settings = general_tab.snapshot_settings (pixel_format);
         config.profile = CodecUtils.snapshot_encode_profile (builder, codec_tab, general_settings);
-        int smart_requested_size_kib;
-        int smart_planned_size_kib;
-        double smart_planning_uncertainty;
-        consume_smart_size_report (
-            config.profile.codec_name,
-            out smart_requested_size_kib,
-            out smart_planned_size_kib,
-            out smart_planning_uncertainty);
-        config.smart_requested_size_kib = smart_requested_size_kib;
-        config.smart_planned_size_kib = smart_planned_size_kib;
-        config.smart_planning_uncertainty = smart_planning_uncertainty;
+        if (base_tab != null && base_tab.strips_optimized_audio (input_file)) {
+            config.profile.audio_args = { "-an" };
+            config.profile.preserve_all_audio_tracks = false;
+            config.profile.audio_processing = new AudioProcessingSettingsSnapshot ();
+            config.profile.audio_filters = "";
+            config.profile.audio_speed_multiplier = 1.0;
+        }
         SvtAv1CrfTwoPassCapability svt_capability = get_svt_crf_two_pass_capability ();
         config.svt_crf_two_pass_status = svt_capability.status;
         config.svt_crf_two_pass_reason = svt_capability.reason;

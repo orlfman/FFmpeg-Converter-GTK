@@ -527,6 +527,12 @@ public class MainWindow : Adw.ApplicationWindow, IOperationStateSource {
     internal void playback_items_for_test (GenericArray<BulkItem> items) { render_bulk_items (items); }
     internal bool playback_bulk_visible_for_test () { return bulk_box.visible; }
     internal bool playback_trim_sensitive_for_test () { return view_stack.get_child_by_name ("trim").sensitive; }
+    internal BaseCodecTab? select_codec_for_test (string codec) {
+        view_stack.set_visible_child_name (codec);
+        return bulk_codec_tab (codec);
+    }
+    internal void convert_for_test () { on_convert_clicked (); }
+    internal string console_text_for_test () { return console_tab.console_view.buffer.text; }
 #endif
 
     private void set_bulk_controls_locked (bool locked) {
@@ -548,6 +554,7 @@ public class MainWindow : Adw.ApplicationWindow, IOperationStateSource {
         settings.general_settings.pixel_format = settings.codec_settings.pixel_format.copy ();
         settings.general_settings.video_filters.select_bit_depth (settings.codec_settings.pixel_format.ten_bit_selected);
         settings.builder_settings = tab.get_codec_builder ().snapshot_settings (settings.general_settings);
+        settings.codec_settings.audio_settings.enabled = tab.audio_settings.get_audio_enabled_requested ();
         settings.codec_settings.audio_settings.preserve_all_audio_tracks = tab.audio_settings.get_keep_all_audio_requested ();
         settings.timing = general_tab.snapshot_timing_only ();
         settings.runtime_options = ConversionRuntimeOptions.capture_current ();
@@ -559,7 +566,7 @@ public class MainWindow : Adw.ApplicationWindow, IOperationStateSource {
         settings.content_override = tab.get_content_override ();
         settings.optimize_for_delivery = tab.get_optimize_for_delivery ();
         settings.strip_audio = tab.get_strip_audio_active ()
-            || !tab.audio_settings.is_audio_enabled_for_output ();
+            || !settings.codec_settings.audio_settings.enabled;
         return settings;
     }
 
@@ -1063,7 +1070,7 @@ public class MainWindow : Adw.ApplicationWindow, IOperationStateSource {
             return;
         }
 
-        if (!(codec_tab is TrimTab) && codec_audio_probe_pending (codec_tab)) {
+        if (codec_audio_probe_pending (codec_tab, input_file)) {
             status_area.set_status (
                 "Checking source audio stream. Please wait a moment and try again.",
                 StatusIcon.WAITING_ICON, StatusIcon.WAITING_CSS);
@@ -1099,13 +1106,15 @@ public class MainWindow : Adw.ApplicationWindow, IOperationStateSource {
         }
     }
 
-    private bool codec_audio_probe_pending (ICodecTab codec_tab) {
+    private bool codec_audio_probe_pending (ICodecTab codec_tab, string input_file) {
         BaseCodecTab? base_codec_tab = codec_tab as BaseCodecTab;
         if (base_codec_tab == null) {
             return false;
         }
 
-        return base_codec_tab.audio_settings.is_audio_probe_pending ();
+        return base_codec_tab.audio_settings.is_audio_probe_pending ()
+            && base_codec_tab.audio_settings.get_audio_enabled_requested ()
+            && !base_codec_tab.strips_optimized_audio (input_file);
     }
 
     private delegate void ProceedCallback ();
@@ -1957,7 +1966,7 @@ public class MainWindow : Adw.ApplicationWindow, IOperationStateSource {
             return AudioCopyUnknownPreflightResult.PROCEED;
         }
 
-        if (codec_tab == null) {
+        if (codec_tab == null || codec_tab.strips_optimized_audio (input_file)) {
             return AudioCopyUnknownPreflightResult.PROCEED;
         }
 

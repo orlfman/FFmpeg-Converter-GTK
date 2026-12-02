@@ -211,7 +211,7 @@ public abstract class BaseCodecTab : Box, ICodecTab, ISmartCodecTab {
         public Adw.SwitchRow strip_audio_row;
 
         public void on_auto_convert_active_notify () {
-            owner.handle_auto_convert_active_notify (auto_convert_row, strip_audio_row);
+            owner.handle_auto_convert_active_notify (auto_convert_row);
         }
 
         public void on_match_source_size_active_notify () {
@@ -255,6 +255,7 @@ public abstract class BaseCodecTab : Box, ICodecTab, ISmartCodecTab {
     private bool last_global_auto_convert = false;
     /** Same guard as last_global_auto_convert, for the No Audio default. */
     private bool last_global_strip_audio = false;
+    private ConversionUtils.FileSignature? optimized_silent_source = null;
     public bool auto_convert_active { get; protected set; default = false; }
     public bool strip_audio_active  { get; protected set; default = false; }
     public bool match_source_size_active { get; protected set; default = false; }
@@ -372,6 +373,18 @@ public abstract class BaseCodecTab : Box, ICodecTab, ISmartCodecTab {
     public bool get_auto_convert_active ()       { return auto_convert_active; }
     public bool get_strip_audio_active ()        { return strip_audio_active; }
     public AudioSettings get_audio_settings_ref () { return audio_settings; }
+
+    internal void set_optimized_silent_source (ConversionUtils.FileSignature? source) {
+        optimized_silent_source = source;
+    }
+
+    internal bool strips_optimized_audio (string input_file) {
+        var optimized = optimized_silent_source;
+        if (optimized == null || optimized.path != input_file)
+            return false;
+        var current = ConversionUtils.query_file_signature (input_file);
+        return current != null && optimized.matches (current);
+    }
     public int get_target_mb ()                  { return (int) target_mb_spin.get_value (); }
 
     public bool get_quality_mode_active () {
@@ -533,8 +546,14 @@ public abstract class BaseCodecTab : Box, ICodecTab, ISmartCodecTab {
         audio_settings.changed.connect (() => {
             sync_audio_processing_visibility ();
         });
+        audio_settings.user_audio_edited.connect (() => {
+            optimized_silent_source = null;
+        });
         audio_processing_settings.changed.connect (() => {
             sync_audio_processing_visibility ();
+        });
+        audio_processing_settings.user_edited.connect (() => {
+            optimized_silent_source = null;
         });
 
         sync_audio_processing_visibility ();
@@ -715,21 +734,16 @@ public abstract class BaseCodecTab : Box, ICodecTab, ISmartCodecTab {
 
         group.add (auto_convert_row);
 
-        // No Audio toggle — per-tab, session-only.
-        // Only visible when auto-convert is enabled on this tab.
-        // Same contract as Auto-Convert above: Preferences supplies the
-        // default, the tab keeps the final say.
+        // No Audio is an analysis setting even when conversion is started later.
         var strip_audio_row = new Adw.SwitchRow ();
         strip_audio_row.set_title ("No Audio");
-        strip_audio_row.set_subtitle ("Strip audio from analysis and output");
-        strip_audio_row.set_visible (auto_convert_active);
+        strip_audio_row.set_subtitle ("Exclude audio from optimization and its output");
 
         bool audio_global = AppSettings.get_default ().smart_optimizer_strip_audio;
-        strip_audio_row.set_active (audio_global && auto_convert_active);
-        strip_audio_active = audio_global && auto_convert_active;
+        strip_audio_row.set_active (audio_global);
+        strip_audio_active = audio_global;
         last_global_strip_audio = audio_global;
 
-        // Wire auto-convert → strip_audio visibility after both rows exist
         var binding = new SmartOptimizerRowsBinding ();
         binding.owner = this;
         binding.auto_convert_row = auto_convert_row;
@@ -762,20 +776,8 @@ public abstract class BaseCodecTab : Box, ICodecTab, ISmartCodecTab {
         sync_quality_mode_sensitivity ();
     }
 
-    internal void handle_auto_convert_active_notify (Adw.SwitchRow auto_convert_row,
-                                                     Adw.SwitchRow strip_audio_row) {
+    internal void handle_auto_convert_active_notify (Adw.SwitchRow auto_convert_row) {
         auto_convert_active = auto_convert_row.get_active ();
-        strip_audio_row.set_visible (auto_convert_active);
-        if (!auto_convert_active) {
-            // Nothing is being converted, so No Audio has nothing to act on.
-            strip_audio_row.set_active (false);
-        } else {
-            // Coming back into view after the line above zeroed it, so there
-            // is no per-tab choice left to preserve — restart from the default
-            // rather than from the forced-off state.
-            strip_audio_row.set_active (
-                AppSettings.get_default ().smart_optimizer_strip_audio);
-        }
     }
 
     internal void handle_auto_convert_settings_changed (Adw.SwitchRow auto_convert_row) {
@@ -869,16 +871,15 @@ public abstract class BaseCodecTab : Box, ICodecTab, ISmartCodecTab {
 
     internal void handle_strip_audio_active_notify (Adw.SwitchRow strip_audio_row) {
         strip_audio_active = strip_audio_row.get_active ();
+        if (!strip_audio_active)
+            optimized_silent_source = null;
     }
 
     internal void handle_strip_audio_settings_changed (Adw.SwitchRow strip_audio_row) {
         bool global_on = AppSettings.get_default ().smart_optimizer_strip_audio;
-        // Track the default even while hidden, so a change made with
-        // auto-convert off is not replayed as a "change" when it comes back.
-        bool moved = (global_on != last_global_strip_audio);
-        last_global_strip_audio = global_on;
-        if (!moved || !strip_audio_row.get_visible ())
+        if (global_on == last_global_strip_audio)
             return;
+        last_global_strip_audio = global_on;
         strip_audio_row.set_active (global_on);
     }
 
@@ -934,10 +935,11 @@ public abstract class BaseCodecTab : Box, ICodecTab, ISmartCodecTab {
     }
 
     /**
-     * Reset the per-tab target size to the stored preference value.
+     * Clear the applied silent output and reset the target to the stored default.
      * Called by each codec tab's reset_defaults().
      */
-    protected void reset_target_mb () {
+    protected void reset_smart_optimizer_defaults () {
+        optimized_silent_source = null;
         // Clearing the toggle re-enables the box via its notify handler; when
         // the global override holds it on, re-apply the matched value instead.
         if (match_source_size_row != null

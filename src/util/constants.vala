@@ -139,6 +139,16 @@ namespace AudioCodecFFmpeg {
 // ── Shared string-array helpers ─────────────────────────────────────────────
 
 namespace StringArrayUtils {
+    public bool equal (string[] left, string[] right) {
+        if (left.length != right.length)
+            return false;
+        for (int i = 0; i < left.length; i++) {
+            if (left[i] != right[i])
+                return false;
+        }
+        return true;
+    }
+
     public string[] copy_generic_array (GenericArray<string> items) {
         string[] copy = new string[items.length];
         for (int i = 0; i < items.length; i++) {

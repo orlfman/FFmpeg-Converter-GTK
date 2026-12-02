@@ -1127,6 +1127,94 @@ private void test_keep_all_audio_reset_restores_off () {
     );
 }
 
+private void test_set_audio_enabled_preserves_checking_lock () {
+    if (!ensure_gtk_widget_tests_available ()) return;
+
+    var settings = new AudioSettings (AudioSettingsMode.STANDARD, ContainerExt.MKV);
+    assert_true (settings.audio_expander != null, "standard mode has audio expander");
+    if (settings.audio_expander == null) return;
+
+    settings.apply_source_audio_state ("", AudioProbeDisplayState.CHECKING);
+    assert_false (
+        settings.audio_expander.sensitive,
+        "checking state locks the audio expander"
+    );
+
+    settings.set_audio_enabled (true);
+    assert_false (
+        settings.audio_expander.sensitive,
+        "set_audio_enabled(true) must not unlock the expander while checking"
+    );
+    assert_true (
+        settings.get_audio_enabled_requested (),
+        "requested audio state tracks true while checking"
+    );
+
+    settings.set_audio_enabled (false);
+    assert_false (
+        settings.audio_expander.sensitive,
+        "set_audio_enabled(false) must not unlock the expander while checking"
+    );
+    assert_false (
+        settings.get_audio_enabled_requested (),
+        "requested audio state tracks false while checking"
+    );
+    assert_false (
+        settings.is_audio_enabled_for_output (),
+        "disabled audio stays disabled for output while checking"
+    );
+
+    settings.apply_source_audio_state ("aac", AudioProbeDisplayState.FOUND);
+    assert_true (
+        settings.audio_expander.sensitive,
+        "probe completion unlocks the audio expander"
+    );
+    assert_false (
+        settings.audio_expander.enable_expansion,
+        "probe completion restores the requested disabled audio state"
+    );
+}
+
+private void test_user_audio_edited_ignores_probe_updates_and_fires_on_manual_edits () {
+    if (!ensure_gtk_widget_tests_available ()) return;
+
+    var settings = new AudioSettings (AudioSettingsMode.STANDARD, ContainerExt.MKV);
+    assert_true (settings.audio_expander != null, "standard mode has audio expander");
+    if (settings.audio_expander == null) return;
+
+    int edits = 0;
+    settings.user_audio_edited.connect (() => {
+        edits++;
+    });
+
+    settings.apply_source_audio_state ("", AudioProbeDisplayState.CHECKING);
+    settings.apply_source_audio_state ("aac", AudioProbeDisplayState.FOUND);
+    settings.apply_source_audio_state ("", AudioProbeDisplayState.MISSING);
+    settings.apply_source_audio_state ("opus", AudioProbeDisplayState.FOUND);
+    settings.update_for_container (ContainerExt.MP4);
+    settings.set_keep_all_audio_requested (true);
+    settings.clear_keep_all_audio ();
+    settings.set_audio_enabled (false);
+    settings.set_audio_enabled (true);
+    settings.reset_defaults ();
+    assert_true (
+        edits == 0,
+        "programmatic and probe updates must not emit user_audio_edited"
+    );
+
+    settings.select_codec_for_test (AudioCodecName.AAC);
+    assert_true (
+        edits == 1,
+        "manual codec change emits user_audio_edited"
+    );
+
+    settings.audio_expander.enable_expansion = false;
+    assert_true (
+        edits == 2,
+        "manual Include Audio toggle emits user_audio_edited"
+    );
+}
+
 void main (string[] args) {
     Test.init (ref args);
 
@@ -1238,6 +1326,10 @@ void main (string[] args) {
         test_keep_all_audio_override_clears_on_manual_codec_change);
     Test.add_func ("/audio-settings/keep-all-audio/reset-restores-off",
         test_keep_all_audio_reset_restores_off);
+    Test.add_func ("/audio-settings/probe/set-audio-enabled-preserves-checking-lock",
+        test_set_audio_enabled_preserves_checking_lock);
+    Test.add_func ("/audio-settings/user-edit-signal/ignores-probes-fires-on-manual-edits",
+        test_user_audio_edited_ignores_probe_updates_and_fires_on_manual_edits);
 
     Test.run ();
 }

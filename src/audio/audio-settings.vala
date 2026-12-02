@@ -97,8 +97,10 @@ public class AudioSettings : Object {
     private bool   has_smart_optimizer_preserve_all_override = false;
     private bool   smart_optimizer_preserve_all_override = false;
     private bool   suppress_smart_optimizer_override_invalidation = false;
+    private int    programmatic_update_depth = 0;
 
     public signal void changed ();
+    internal signal void user_audio_edited ();
 
     // ═════════════════════════════════════════════════════════════════════════
     //  CONSTRUCTOR
@@ -419,43 +421,53 @@ public class AudioSettings : Object {
         codec_combo.notify["selected"].connect (on_codec_combo_selected_notify);
         sample_rate_combo.notify["selected"].connect (() => {
             maybe_invalidate_smart_optimizer_preserve_all_override ();
+            notify_user_audio_edited ();
             changed ();
         });
         bitrate_combo.notify["selected"].connect (() => {
             maybe_invalidate_smart_optimizer_preserve_all_override ();
+            notify_user_audio_edited ();
             changed ();
         });
         sample_format_combo.notify["selected"].connect (() => {
             maybe_invalidate_smart_optimizer_preserve_all_override ();
+            notify_user_audio_edited ();
             changed ();
         });
         opus_vbr_combo.notify["selected"].connect (() => {
             maybe_invalidate_smart_optimizer_preserve_all_override ();
+            notify_user_audio_edited ();
             changed ();
         });
         opus_surround_fix.notify["active"].connect (() => {
             maybe_invalidate_smart_optimizer_preserve_all_override ();
+            notify_user_audio_edited ();
             changed ();
         });
         aac_quality_combo.notify["selected"].connect (() => {
             maybe_invalidate_smart_optimizer_preserve_all_override ();
+            notify_user_audio_edited ();
             update_codec_visibility ();
         });
         mp3_vbr_combo.notify["selected"].connect (() => {
             maybe_invalidate_smart_optimizer_preserve_all_override ();
+            notify_user_audio_edited ();
             update_codec_visibility ();
         });
         flac_compression_combo.notify["selected"].connect (() => {
             maybe_invalidate_smart_optimizer_preserve_all_override ();
+            notify_user_audio_edited ();
             changed ();
         });
         vorbis_quality_combo.notify["selected"].connect (() => {
             maybe_invalidate_smart_optimizer_preserve_all_override ();
+            notify_user_audio_edited ();
             update_codec_visibility ();
         });
         if (keep_all_audio_switch != null) {
             keep_all_audio_switch.notify["active"].connect (() => {
                 maybe_invalidate_smart_optimizer_preserve_all_override ();
+                notify_user_audio_edited ();
                 rebuild_codec_list ();
             });
         }
@@ -470,6 +482,7 @@ public class AudioSettings : Object {
         if (!suppress_codec_tracking) {
             desired_codec = get_codec_text ();
         }
+        notify_user_audio_edited ();
         update_codec_visibility ();
     }
 
@@ -480,9 +493,20 @@ public class AudioSettings : Object {
 
         if (!suppress_audio_enabled_tracking && expander.sensitive) {
             desired_audio_enabled = expander.enable_expansion;
+            notify_user_audio_edited ();
         }
         maybe_invalidate_smart_optimizer_preserve_all_override ();
         changed ();
+    }
+
+    private void notify_user_audio_edited () {
+        if (programmatic_update_depth > 0
+                || suppress_smart_optimizer_override_invalidation
+                || suppress_codec_tracking
+                || suppress_audio_enabled_tracking) {
+            return;
+        }
+        user_audio_edited ();
     }
 
     private void maybe_invalidate_smart_optimizer_preserve_all_override () {
@@ -515,28 +539,33 @@ public class AudioSettings : Object {
     }
 
     private void update_codec_visibility () {
-        string codec = get_codec_text ();
-        bool is_copy = (codec == AudioCodecName.COPY);
-        bool use_quality_scale = active_codec_uses_quality_scale (codec);
+        programmatic_update_depth++;
+        try {
+            string codec = get_codec_text ();
+            bool is_copy = (codec == AudioCodecName.COPY);
+            bool use_quality_scale = active_codec_uses_quality_scale (codec);
 
-        update_sample_rate_model (codec);
-        update_bitrate_model (codec);
-        update_sample_format_model (codec);
-        sample_rate_row.set_visible (!is_copy);
-        bitrate_row.set_visible (should_show_bitrate_for_codec (codec));
-        bitrate_row.set_sensitive (!use_quality_scale);
-        bitrate_row.set_subtitle (
-            use_quality_scale
-            ? "Ignored while quality scale is enabled"
-            : "Higher = better quality, larger file"
-        );
+            update_sample_rate_model (codec);
+            update_bitrate_model (codec);
+            update_sample_format_model (codec);
+            sample_rate_row.set_visible (!is_copy);
+            bitrate_row.set_visible (should_show_bitrate_for_codec (codec));
+            bitrate_row.set_sensitive (!use_quality_scale);
+            bitrate_row.set_subtitle (
+                use_quality_scale
+                ? "Ignored while quality scale is enabled"
+                : "Higher = better quality, larger file"
+            );
 
-        opus_vbr_row.set_visible (codec == AudioCodecName.OPUS);
-        opus_surround_row.set_visible (codec == AudioCodecName.OPUS);
-        aac_quality_row.set_visible (codec == AudioCodecName.AAC);
-        mp3_vbr_row.set_visible (codec == AudioCodecName.MP3);
-        flac_compression_row.set_visible (codec == AudioCodecName.FLAC);
-        vorbis_quality_row.set_visible (codec == AudioCodecName.VORBIS);
+            opus_vbr_row.set_visible (codec == AudioCodecName.OPUS);
+            opus_surround_row.set_visible (codec == AudioCodecName.OPUS);
+            aac_quality_row.set_visible (codec == AudioCodecName.AAC);
+            mp3_vbr_row.set_visible (codec == AudioCodecName.MP3);
+            flac_compression_row.set_visible (codec == AudioCodecName.FLAC);
+            vorbis_quality_row.set_visible (codec == AudioCodecName.VORBIS);
+        } finally {
+            programmatic_update_depth--;
+        }
         changed ();
     }
 
@@ -681,7 +710,12 @@ public class AudioSettings : Object {
 
     public void clear_keep_all_audio () {
         if (keep_all_audio_switch != null && keep_all_audio_switch.get_sensitive ()) {
-            keep_all_audio_switch.set_active (false);
+            programmatic_update_depth++;
+            try {
+                keep_all_audio_switch.set_active (false);
+            } finally {
+                programmatic_update_depth--;
+            }
         }
     }
 
@@ -736,6 +770,13 @@ public class AudioSettings : Object {
             return;
         }
 
+        if (audio_probe_state == AudioProbeDisplayState.CHECKING) {
+            expander.set_sensitive (false);
+            set_audio_expander_enabled (enabled);
+            changed ();
+            return;
+        }
+
         expander.set_sensitive (true);
         set_audio_expander_enabled (enabled);
         changed ();
@@ -749,6 +790,10 @@ public class AudioSettings : Object {
 
         return expander.enable_expansion
             && audio_probe_state != AudioProbeDisplayState.MISSING;
+    }
+
+    public bool get_audio_enabled_requested () {
+        return desired_audio_enabled;
     }
 
     public bool is_audio_probe_pending () {
@@ -899,36 +944,41 @@ public class AudioSettings : Object {
     }
 
     private void rebuild_codec_list () {
-        string current = get_codec_text ();
-        string[] codecs;
-        AudioCopyAvailabilityResult? evaluation = null;
+        programmatic_update_depth++;
+        try {
+            string current = get_codec_text ();
+            string[] codecs;
+            AudioCopyAvailabilityResult? evaluation = null;
 
-        if (is_transcode_only_mode ()) {
-            codecs = get_permissive_transcode_codecs ();
-        } else {
-            ContainerAudioPolicy policy =
-                AudioCompatibilityLogic.get_container_audio_policy (current_container);
-            codecs = policy.selectable_codecs;
-            evaluation = evaluate_audio_copy_availability ();
-            if (!evaluation.copy_allowed) {
-                string[] filtered = {};
-                foreach (string c in codecs) {
-                    if (c != AudioCodecName.COPY) filtered += c;
+            if (is_transcode_only_mode ()) {
+                codecs = get_permissive_transcode_codecs ();
+            } else {
+                ContainerAudioPolicy policy =
+                    AudioCompatibilityLogic.get_container_audio_policy (current_container);
+                codecs = policy.selectable_codecs;
+                evaluation = evaluate_audio_copy_availability ();
+                if (!evaluation.copy_allowed) {
+                    string[] filtered = {};
+                    foreach (string c in codecs) {
+                        if (c != AudioCodecName.COPY) filtered += c;
+                    }
+                    codecs = filtered;
                 }
-                codecs = filtered;
             }
-        }
 
-        var new_list = CodecUtils.build_dropdown_string_list (codecs);
-        suppress_codec_tracking = true;
-        codec_combo.set_model (new_list);
-        restore_codec_selection (new_list, desired_codec, current);
-        suppress_codec_tracking = false;
+            var new_list = CodecUtils.build_dropdown_string_list (codecs);
+            suppress_codec_tracking = true;
+            codec_combo.set_model (new_list);
+            restore_codec_selection (new_list, desired_codec, current);
+            suppress_codec_tracking = false;
 
-        if (!is_transcode_only_mode () && evaluation != null) {
-            update_codec_row_subtitle (evaluation);
+            if (!is_transcode_only_mode () && evaluation != null) {
+                update_codec_row_subtitle (evaluation);
+            }
+            update_codec_visibility ();
+        } finally {
+            programmatic_update_depth--;
         }
-        update_codec_visibility ();
     }
 
     // ═════════════════════════════════════════════════════════════════════════
@@ -1140,7 +1190,12 @@ public class AudioSettings : Object {
 
     public void set_keep_all_audio_requested (bool preserve_all) {
         if (keep_all_audio_switch != null) {
-            keep_all_audio_switch.set_active (preserve_all);
+            programmatic_update_depth++;
+            try {
+                keep_all_audio_switch.set_active (preserve_all);
+            } finally {
+                programmatic_update_depth--;
+            }
         }
     }
 
@@ -1187,21 +1242,26 @@ public class AudioSettings : Object {
     // ═════════════════════════════════════════════════════════════════════════
 
     public void reset_defaults () {
-        set_audio_enabled (true);
-        if (keep_all_audio_switch != null) {
-            keep_all_audio_switch.set_active (false);
+        programmatic_update_depth++;
+        try {
+            set_audio_enabled (true);
+            if (keep_all_audio_switch != null) {
+                keep_all_audio_switch.set_active (false);
+            }
+            codec_combo.set_selected (0);
+            sample_rate_combo.set_selected (0);
+            bitrate_combo.set_selected (AudioCodecOptions.BITRATE_DEFAULT);
+            opus_vbr_combo.set_selected (0);
+            opus_surround_fix.set_active (true);
+            aac_quality_combo.set_selected (0);
+            mp3_vbr_combo.set_selected (0);
+            flac_compression_combo.set_selected (AudioCodecOptions.FLAC_COMPRESSION_DEFAULT);
+            vorbis_quality_combo.set_selected (0);
+            sample_format_combo.set_selected (0);
+            update_codec_visibility ();
+        } finally {
+            programmatic_update_depth--;
         }
-        codec_combo.set_selected (0);
-        sample_rate_combo.set_selected (0);
-        bitrate_combo.set_selected (AudioCodecOptions.BITRATE_DEFAULT);
-        opus_vbr_combo.set_selected (0);
-        opus_surround_fix.set_active (true);
-        aac_quality_combo.set_selected (0);
-        mp3_vbr_combo.set_selected (0);
-        flac_compression_combo.set_selected (AudioCodecOptions.FLAC_COMPRESSION_DEFAULT);
-        vorbis_quality_combo.set_selected (0);
-        sample_format_combo.set_selected (0);
-        update_codec_visibility ();
     }
 
     // ═════════════════════════════════════════════════════════════════════════

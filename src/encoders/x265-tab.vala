@@ -676,7 +676,7 @@ public class X265Tab : BaseCodecTab {
 
     public void reset_defaults () {
         // Smart Optimizer
-        reset_target_mb ();
+        reset_smart_optimizer_defaults ();
 
         // Encoding
         apply_preferred_default_container ("x265");

@@ -972,5 +972,9 @@ if fs.exists('tests/bulk-playback-test.vala')
     build_by_default : false,
   )
   test('bulk-playback', bulk_playback_test,
+    args : ['-r', '/bulk-playback'],
     env : display_gtk_test_env, is_parallel : false, timeout : 90)
+  test('smart-optimizer-audio', bulk_playback_test,
+    args : ['-r', '/smart-optimizer/audio'],
+    env : display_gtk_test_env, is_parallel : false, timeout : 120)
 endif

@@ -420,6 +420,288 @@ private void test_launcher_handoff () {
     } catch (Error e) { error ("%s", e.message); }
 }
 
+private Adw.SwitchRow? find_smart_audio_switch (Gtk.Widget root, string title) {
+    var row = root as Adw.SwitchRow;
+    if (row != null && row.title == title)
+        return row;
+    for (var child = root.get_first_child (); child != null; child = child.get_next_sibling ()) {
+        var match = find_smart_audio_switch (child, title);
+        if (match != null)
+            return match;
+    }
+    return null;
+}
+
+private string run_smart_audio_command (string[] argv) throws Error {
+    string output, errors;
+    int status;
+    Process.spawn_sync (null, argv, null, SpawnFlags.SEARCH_PATH, null,
+        out output, out errors, out status);
+    if (status != 0)
+        throw new IOError.FAILED (errors.strip ());
+    return output.strip ();
+}
+
+private void require_smart_audio_output (string destination, bool has_audio) throws Error {
+    var dir = Dir.open (destination);
+    string? entry;
+    string output = "";
+    while ((entry = dir.read_name ()) != null) {
+        string candidate = Path.build_filename (destination, entry);
+        if (FileUtils.test (candidate, FileTest.IS_REGULAR)) {
+            assert (output == "");
+            output = candidate;
+        }
+    }
+    assert (output != "");
+    string streams = run_smart_audio_command ({ "ffprobe", "-v", "error", "-select_streams", "a",
+        "-show_entries", "stream=codec_name", "-of", "csv=p=0", output });
+    assert ((streams.length > 0) == has_audio);
+}
+
+private int smart_size_report_count (MainWindow window) {
+    return window.console_text_for_test ().split ("[Smart Optimizer] ── Final size ──").length - 1;
+}
+
+private void test_smart_optimizer_audio_regressions () {
+    if (!require_display ()) return;
+    if (Environment.find_program_in_path ("ffmpeg") == null
+            || Environment.find_program_in_path ("ffprobe") == null) {
+        Test.skip ("FFmpeg and FFprobe are required");
+        return;
+    }
+
+    try {
+        string encoders = run_smart_audio_command ({ "ffmpeg", "-v", "error", "-encoders" });
+        if (!encoders.contains (" libx264 ") || !encoders.contains (" aac ")) {
+            Test.skip ("FFmpeg needs libx264 and AAC for this regression test");
+            return;
+        }
+        string work = Path.build_filename (root, "smart-audio");
+        assert (DirUtils.create (work, 0700) == 0);
+        string audible = Path.build_filename (work, "audible.mkv");
+        string silent = Path.build_filename (work, "silent.mkv");
+        run_smart_audio_command ({ "ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+            "testsrc2=size=320x240:rate=24:duration=4", "-f", "lavfi", "-i", "sine=duration=4",
+            "-c:v", "libx264", "-threads", "2", "-c:a", "aac", audible });
+        run_smart_audio_command ({ "ffmpeg", "-v", "error", "-i", audible,
+            "-map", "0:v", "-c", "copy", silent });
+
+        var app = new Adw.Application ("com.github.pieman.SmartAudioTest", ApplicationFlags.NON_UNIQUE);
+        app.register (null);
+        var window = new MainWindow (app);
+        var tab = window.select_codec_for_test ("x264");
+        assert (tab != null);
+        var picks = window.playback_pickers_for_test ();
+        var no_audio = find_smart_audio_switch (tab, "No Audio");
+        var auto_convert = find_smart_audio_switch (tab, "Auto-Convert");
+        assert (no_audio != null && auto_convert != null);
+
+        picks.request_input (audible);
+        assert (pump (() => picks.source_path == audible && picks.kind == InputSourceKind.FILE
+            && !tab.audio_settings.is_audio_probe_pending ()));
+
+        no_audio.active = true;
+        auto_convert.active = false;
+        assert (no_audio.visible && no_audio.active);
+        auto_convert.active = true;
+        assert (no_audio.active);
+        auto_convert.active = false;
+
+        tab.audio_settings.set_audio_probe_state (AudioProbeDisplayState.CHECKING);
+        tab.smart_optimizer_requested ();
+        assert (!window.is_operation_idle ());
+        tab.audio_settings.set_audio_probe_state (AudioProbeDisplayState.FOUND);
+        assert (pump (() => window.is_operation_idle (), 30000));
+        assert (tab.strips_optimized_audio (audible));
+        assert (tab.audio_settings.is_audio_enabled_for_output ());
+
+        string destination = Path.build_filename (work, "stripped-output");
+        assert (DirUtils.create (destination, 0700) == 0);
+        picks.output_entry.set_text (destination);
+        // Conversion must also be able to proceed before a probe for audio it drops.
+        tab.audio_settings.set_audio_probe_state (AudioProbeDisplayState.CHECKING);
+        window.convert_for_test ();
+        assert (pump (() => window.is_operation_idle (), 30000));
+        require_smart_audio_output (destination, false);
+        assert (pump (() => smart_size_report_count (window) == 1));
+        tab.audio_settings.set_audio_probe_state (AudioProbeDisplayState.FOUND);
+
+        tab.smart_optimizer_requested ();
+        assert (pump (() => window.is_operation_idle (), 30000));
+        no_audio.active = false;
+        assert (!tab.strips_optimized_audio (audible));
+        assert (tab.audio_settings.is_audio_enabled_for_output ());
+        destination = Path.build_filename (work, "restored-output");
+        assert (DirUtils.create (destination, 0700) == 0);
+        picks.output_entry.set_text (destination);
+        window.convert_for_test ();
+        assert (pump (() => window.is_operation_idle (), 30000));
+        require_smart_audio_output (destination, true);
+        pump (() => false, 350);
+        assert (smart_size_report_count (window) == 1);
+
+        picks.request_input (silent);
+        assert (pump (() => picks.source_path == silent && picks.kind == InputSourceKind.FILE
+            && !tab.audio_settings.is_audio_probe_pending ()));
+        tab.smart_optimizer_requested ();
+        assert (pump (() => window.is_operation_idle (), 30000));
+        assert (tab.audio_settings.get_audio_enabled_requested ());
+        assert (!tab.audio_settings.is_audio_enabled_for_output ());
+
+        picks.request_input (audible);
+        assert (pump (() => picks.source_path == audible && picks.kind == InputSourceKind.FILE
+            && !tab.audio_settings.is_audio_probe_pending ()));
+        destination = Path.build_filename (work, "after-silent-source");
+        assert (DirUtils.create (destination, 0700) == 0);
+        picks.output_entry.set_text (destination);
+        window.convert_for_test ();
+        assert (pump (() => window.is_operation_idle (), 30000));
+        require_smart_audio_output (destination, true);
+        pump (() => false, 350);
+        assert (smart_size_report_count (window) == 1);
+
+        string folder = Path.build_filename (work, "folder");
+        assert (DirUtils.create (folder, 0700) == 0);
+        File.new_for_path (audible).copy (File.new_for_path (Path.build_filename (folder, "audible.mkv")),
+            FileCopyFlags.NONE);
+        picks.request_input (folder);
+        assert (pump (() => picks.kind == InputSourceKind.FOLDER));
+        destination = Path.build_filename (work, "folder-after-silent-source");
+        assert (DirUtils.create (destination, 0700) == 0);
+        picks.output_entry.set_text (destination);
+        window.convert_for_test ();
+        assert (pump (() => window.is_operation_idle (), 30000));
+        require_smart_audio_output (destination, true);
+
+        destination = Path.build_filename (work, "folder-optimized-silent");
+        assert (DirUtils.create (destination, 0700) == 0);
+        picks.output_entry.set_text (destination);
+        no_audio.active = true;
+        tab.smart_optimizer_requested ();
+        assert (pump (() => window.is_operation_idle (), 30000));
+        assert (Dir.open (destination).read_name () == null);
+        var controller = window.playback_controller_for_test ();
+        assert (controller.items.length == 1 && controller.items[0].state == "ready");
+        window.convert_for_test ();
+        assert (pump (() => window.is_operation_idle (), 30000));
+        require_smart_audio_output (destination, false);
+        window.close ();
+    } catch (Error e) { error ("%s", e.message); }
+}
+
+private void test_smart_optimizer_audio_checking_lock_and_manual_edits () {
+    if (!require_display ()) return;
+    if (Environment.find_program_in_path ("ffmpeg") == null
+            || Environment.find_program_in_path ("ffprobe") == null) {
+        Test.skip ("FFmpeg and FFprobe are required");
+        return;
+    }
+
+    try {
+        string encoders = run_smart_audio_command ({ "ffmpeg", "-v", "error", "-encoders" });
+        if (!encoders.contains (" libx264 ") || !encoders.contains (" aac ")) {
+            Test.skip ("FFmpeg needs libx264 and AAC for this regression test");
+            return;
+        }
+        string work = Path.build_filename (root, "smart-audio-review");
+        assert (DirUtils.create (work, 0700) == 0);
+        string audible = Path.build_filename (work, "audible.mkv");
+        run_smart_audio_command ({ "ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+            "testsrc2=size=320x240:rate=24:duration=4", "-f", "lavfi", "-i", "sine=duration=4",
+            "-c:v", "libx264", "-threads", "2", "-c:a", "aac", audible });
+
+        var app = new Adw.Application ("com.github.pieman.SmartAudioReviewTest", ApplicationFlags.NON_UNIQUE);
+        app.register (null);
+        var window = new MainWindow (app);
+        var tab = window.select_codec_for_test ("x264");
+        assert (tab != null);
+        var picks = window.playback_pickers_for_test ();
+        var no_audio = find_smart_audio_switch (tab, "No Audio");
+        var auto_convert = find_smart_audio_switch (tab, "Auto-Convert");
+        var normalize = find_smart_audio_switch (tab.audio_processing_settings.get_widget (), "Audio Normalization");
+        assert (no_audio != null && auto_convert != null && normalize != null);
+        assert (tab.audio_settings.audio_expander != null);
+
+        picks.request_input (audible);
+        assert (pump (() => picks.source_path == audible && picks.kind == InputSourceKind.FILE
+            && !tab.audio_settings.is_audio_probe_pending ()));
+
+        // SO-AUDIO-REV-F2: completing silent optimization while the codec audio
+        // probe is still CHECKING must keep the expander locked until the probe
+        // settles, and probe completion must preserve the silent override.
+        no_audio.active = true;
+        auto_convert.active = false;
+        tab.audio_settings.set_audio_probe_state (AudioProbeDisplayState.CHECKING);
+        assert (!tab.audio_settings.audio_expander.sensitive);
+        tab.smart_optimizer_requested ();
+        assert (!window.is_operation_idle ());
+        assert (pump (() => window.is_operation_idle (), 30000));
+        assert (tab.audio_settings.is_audio_probe_pending ());
+        assert (!tab.audio_settings.audio_expander.sensitive);
+        assert (tab.strips_optimized_audio (audible));
+
+        tab.audio_settings.set_audio_probe_state (AudioProbeDisplayState.FOUND);
+        assert (tab.audio_settings.audio_expander.sensitive);
+        assert (tab.strips_optimized_audio (audible));
+
+        // SO-AUDIO-REV-F1 (Case A): re-enabling Include Audio after a No Audio
+        // optimization clears the silent override and restores output audio.
+        tab.audio_settings.audio_expander.enable_expansion = false;
+        assert (!tab.audio_settings.get_audio_enabled_requested ());
+        tab.smart_optimizer_requested ();
+        assert (pump (() => window.is_operation_idle (), 30000));
+        assert (tab.strips_optimized_audio (audible));
+        assert (!tab.audio_settings.get_audio_enabled_requested ());
+
+        tab.audio_settings.audio_expander.enable_expansion = true;
+        assert (!tab.strips_optimized_audio (audible));
+        assert (tab.audio_settings.is_audio_enabled_for_output ());
+        string destination = Path.build_filename (work, "reenabled-include-audio");
+        assert (DirUtils.create (destination, 0700) == 0);
+        picks.output_entry.set_text (destination);
+        window.convert_for_test ();
+        assert (pump (() => window.is_operation_idle (), 30000));
+        require_smart_audio_output (destination, true);
+        pump (() => false, 350);
+        assert (smart_size_report_count (window) == 0);
+
+        // SO-AUDIO-REV-F1 (Case B): changing the audio codec after a No Audio
+        // optimization clears the silent override and honors the edit.
+        tab.smart_optimizer_requested ();
+        assert (pump (() => window.is_operation_idle (), 30000));
+        assert (tab.strips_optimized_audio (audible));
+        CodecPresets.set_dropdown_by_label (tab.audio_settings.codec_combo, AudioCodecName.COPY);
+        assert (!tab.strips_optimized_audio (audible));
+        destination = Path.build_filename (work, "edited-audio-codec");
+        assert (DirUtils.create (destination, 0700) == 0);
+        picks.output_entry.set_text (destination);
+        window.convert_for_test ();
+        assert (pump (() => window.is_operation_idle (), 30000));
+        require_smart_audio_output (destination, true);
+        pump (() => false, 350);
+        assert (smart_size_report_count (window) == 0);
+
+        // SO-AUDIO-REV-F1 (Case C): enabling Audio Processing after a No Audio
+        // optimization clears the silent override and honors the edit.
+        tab.smart_optimizer_requested ();
+        assert (pump (() => window.is_operation_idle (), 30000));
+        assert (tab.strips_optimized_audio (audible));
+        normalize.active = true;
+        assert (!tab.strips_optimized_audio (audible));
+        destination = Path.build_filename (work, "edited-audio-processing");
+        assert (DirUtils.create (destination, 0700) == 0);
+        picks.output_entry.set_text (destination);
+        window.convert_for_test ();
+        assert (pump (() => window.is_operation_idle (), 30000));
+        require_smart_audio_output (destination, true);
+        pump (() => false, 350);
+        assert (smart_size_report_count (window) == 0);
+
+        window.close ();
+    } catch (Error e) { error ("%s", e.message); }
+}
+
 private void remove_tree (File file) throws Error {
     if (file.query_file_type (FileQueryInfoFlags.NOFOLLOW_SYMLINKS) == FileType.DIRECTORY) {
         var children = file.enumerate_children (FileAttribute.STANDARD_NAME, FileQueryInfoFlags.NOFOLLOW_SYMLINKS);
@@ -448,6 +730,8 @@ int main (string[] args) {
         Test.add_func ("/bulk-playback/window/folder-playback-and-reset", test_window);
         Test.add_func ("/bulk-playback/window/real-conversion-cancellation", test_real_queue);
         Test.add_func ("/bulk-playback/launcher/real-player-and-fallback", test_launcher_handoff);
+        Test.add_func ("/smart-optimizer/audio/single-file-and-folder-transitions", test_smart_optimizer_audio_regressions);
+        Test.add_func ("/smart-optimizer/audio/checking-lock-and-manual-audio-edits", test_smart_optimizer_audio_checking_lock_and_manual_edits);
         int result = Test.run ();
         PlaybackLauncher.test_launch = null;
         remove_tree (File.new_for_path (root));
