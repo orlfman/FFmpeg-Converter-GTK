@@ -24,10 +24,12 @@ namespace AppIdentity {
     public const string APP_ID = "com.github.pieman.FFmpegConverterGTKDevel";
     public const string CONFIG_DIR = "FFmpeg-Converter-GTK-Devel";
     public const string WINDOW_TITLE = "FFmpeg Converter GTK (Development)";
+    public const string ABOUT_VERSION = AppVersion.VERSION + " (Development Version)";
 #else
     public const string APP_ID = "com.github.pieman.FFmpegConverterGTK";
     public const string CONFIG_DIR = "FFmpeg-Converter-GTK";
     public const string WINDOW_TITLE = "FFmpeg Converter GTK";
+    public const string ABOUT_VERSION = AppVersion.VERSION;
 #endif
 }
 
